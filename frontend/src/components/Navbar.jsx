@@ -3,8 +3,12 @@ import { BrandLogo } from './BrandLogo'
 
 export function Navbar({
   view,
-  onNavigateView,
+  user,
+  loggingOut,
+  onNavigateLanding,
+  onOpenWorkspace,
   onOpenAuth,
+  onLogout,
   health,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -12,7 +16,7 @@ export function Navbar({
   function handleSectionJump(sectionId) {
     setMobileMenuOpen(false)
     if (view !== 'landing') {
-      onNavigateView('landing')
+      onNavigateLanding()
       setTimeout(() => {
         document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' })
       }, 60)
@@ -21,9 +25,9 @@ export function Navbar({
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' })
   }
 
-  function handleOpenWorkspace() {
+  function handleWorkspaceClick() {
     setMobileMenuOpen(false)
-    onNavigateView('workspace')
+    onOpenWorkspace()
   }
 
   function handleAuthClick(mode) {
@@ -31,10 +35,15 @@ export function Navbar({
     onOpenAuth(mode)
   }
 
+  function handleLogoutClick() {
+    setMobileMenuOpen(false)
+    onLogout()
+  }
+
   return (
     <header className="saas-navbar">
       <div className="container navbar-inner">
-        <BrandLogo onClick={() => onNavigateView('landing')} />
+        <BrandLogo onClick={onNavigateLanding} />
 
         <nav className="navbar-links" aria-label="Primary Navigation">
           <button
@@ -61,7 +70,7 @@ export function Navbar({
           <button
             type="button"
             className={`nav-link ${view === 'workspace' ? 'active' : ''}`}
-            onClick={handleOpenWorkspace}
+            onClick={handleWorkspaceClick}
           >
             Live Workspace
           </button>
@@ -75,20 +84,46 @@ export function Navbar({
             <span className="api-dot" />
             {health ? 'API Connected' : 'API Offline'}
           </span>
-          <button
-            type="button"
-            className="btn btn-ghost-dark"
-            onClick={() => handleAuthClick('login')}
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            className="btn btn-gradient"
-            onClick={() => handleAuthClick('register')}
-          >
-            Get Started
-          </button>
+
+          {user ? (
+            <>
+              <span className="user-pill" title={user.email}>
+                {user.full_name || user.email}
+              </span>
+              <button
+                type="button"
+                className="btn btn-gradient"
+                onClick={handleWorkspaceClick}
+              >
+                Open Workspace
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-dark"
+                onClick={handleLogoutClick}
+                disabled={loggingOut}
+              >
+                {loggingOut ? 'Signing Out...' : 'Logout'}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost-dark"
+                onClick={() => handleAuthClick('login')}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                className="btn btn-gradient"
+                onClick={() => handleAuthClick('register')}
+              >
+                Get Started
+              </button>
+            </>
+          )}
         </div>
 
         <button
@@ -130,26 +165,52 @@ export function Navbar({
           <button
             type="button"
             className="mobile-nav-item"
-            onClick={handleOpenWorkspace}
+            onClick={handleWorkspaceClick}
           >
             Live Queue Workspace
           </button>
-          <div className="mobile-drawer-actions">
-            <button
-              type="button"
-              className="btn btn-outline-dark"
-              onClick={() => handleAuthClick('login')}
-            >
-              Login
-            </button>
-            <button
-              type="button"
-              className="btn btn-gradient"
-              onClick={() => handleAuthClick('register')}
-            >
-              Register
-            </button>
-          </div>
+
+          {user ? (
+            <div className="mobile-drawer-user">
+              <div className="mobile-user-meta">
+                Signed in as <strong>{user.full_name || user.email}</strong>
+              </div>
+              <div className="mobile-drawer-actions">
+                <button
+                  type="button"
+                  className="btn btn-gradient"
+                  onClick={handleWorkspaceClick}
+                >
+                  Open Workspace
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-dark"
+                  onClick={handleLogoutClick}
+                  disabled={loggingOut}
+                >
+                  {loggingOut ? 'Signing Out...' : 'Logout'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mobile-drawer-actions">
+              <button
+                type="button"
+                className="btn btn-outline-dark"
+                onClick={() => handleAuthClick('login')}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                className="btn btn-gradient"
+                onClick={() => handleAuthClick('register')}
+              >
+                Register
+              </button>
+            </div>
+          )}
         </div>
       )}
     </header>

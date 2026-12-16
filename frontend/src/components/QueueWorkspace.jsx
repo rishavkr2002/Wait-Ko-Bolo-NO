@@ -3,14 +3,18 @@ import { apiClient } from '../api/client'
 import { BrandLogo } from './BrandLogo'
 
 export function QueueWorkspace({
+  user,
+  organizations,
   health,
   queues,
   loadingQueues,
   selectedQueueId,
   setSelectedQueueId,
+  loggingOut,
   onReload,
   onBackToLanding,
-  onOpenAuth,
+  onLogout,
+  onUnauthorized,
 }) {
   const [activeTab, setActiveTab] = useState('queues')
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -22,6 +26,7 @@ export function QueueWorkspace({
   const [queueName, setQueueName] = useState('')
   const [codePrefix, setCodePrefix] = useState('WKBN')
   const [avgMinutes, setAvgMinutes] = useState('5')
+  const [selectedOrgId, setSelectedOrgId] = useState('')
   const [creatingQueue, setCreatingQueue] = useState(false)
 
   const [customerName, setCustomerName] = useState('')
@@ -31,6 +36,9 @@ export function QueueWorkspace({
   const [activeToken, setActiveToken] = useState(null)
   const [lookupCode, setLookupCode] = useState('')
   const [trackingLoading, setTrackingLoading] = useState(false)
+
+  const primaryOrg = organizations[0] || null
+  const effectiveOrgId = selectedOrgId || (primaryOrg ? String(primaryOrg.id) : '')
 
   const selectedQueue = useMemo(
     () => queues.find((q) => q.id === selectedQueueId) || null,
@@ -42,6 +50,14 @@ export function QueueWorkspace({
     [queues]
   )
 
+  function handleApiFailure(err) {
+    if (err.status === 401) {
+      onUnauthorized()
+      return
+    }
+    setApiError(err.message)
+  }
+
   async function handleCreateQueue(event) {
     event.preventDefault()
     if (!queueName.trim()) return
@@ -50,18 +66,22 @@ export function QueueWorkspace({
     setApiError('')
     setNotice('')
     try {
-      const created = await apiClient.createQueue({
+      const payload = {
         name: queueName.trim(),
         code_prefix: codePrefix.trim() || 'Q',
         avg_service_minutes: Number(avgMinutes) || 5,
-      })
+      }
+      if (effectiveOrgId) {
+        payload.organization = Number(effectiveOrgId)
+      }
+      const created = await apiClient.createQueue(payload)
       setSelectedQueueId(created.id)
       setQueueName('')
       setShowCreateQueue(false)
-      setNotice(`Queue "${created.name}" created.`)
+      setNotice(`Queue "${created.name}" created under ${created.organization_name}.`)
       await onReload()
     } catch (err) {
-      setApiError(err.message)
+      handleApiFailure(err)
     } finally {
       setCreatingQueue(false)
     }
@@ -86,7 +106,7 @@ export function QueueWorkspace({
       setNotice(`Issued token ${token.token_code} for ${token.customer_name}.`)
       await onReload()
     } catch (err) {
-      setApiError(err.message)
+      handleApiFailure(err)
     } finally {
       setJoining(false)
     }
@@ -104,7 +124,7 @@ export function QueueWorkspace({
         setActiveToken(refreshed)
       }
     } catch (err) {
-      setApiError(err.message)
+      handleApiFailure(err)
     }
   }
 
@@ -118,7 +138,7 @@ export function QueueWorkspace({
       const token = await apiClient.trackToken(lookupCode.trim())
       setActiveToken(token)
     } catch (err) {
-      setApiError(err.message)
+      handleApiFailure(err)
     } finally {
       setTrackingLoading(false)
     }
@@ -147,6 +167,18 @@ export function QueueWorkspace({
           </button>
         </div>
 
+        <div className="sidebar-user-card">
+          <div className="sidebar-user-name">
+            {user?.full_name || user?.email}
+          </div>
+          <div className="sidebar-user-email">{user?.email}</div>
+          {primaryOrg && (
+            <div className="sidebar-user-org">
+              Org: <strong>{primaryOrg.name}</strong>
+            </div>
+          )}
+        </div>
+
         <div className="sidebar-section-label">Queue Operations</div>
         <nav className="sidebar-nav">
           <button
@@ -169,21 +201,22 @@ export function QueueWorkspace({
           </button>
         </nav>
 
-        <div className="sidebar-section-label">Platform</div>
+        <div className="sidebar-section-label">Account &amp; Site</div>
         <nav className="sidebar-nav">
-          <button
-            type="button"
-            className="sidebar-nav-btn"
-            onClick={() => onOpenAuth('login')}
-          >
-            <span>Account Login</span>
-          </button>
           <button
             type="button"
             className="sidebar-nav-btn"
             onClick={onBackToLanding}
           >
             <span>&larr; Back to Landing Page</span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-nav-btn danger"
+            onClick={onLogout}
+            disabled={loggingOut}
+          >
+            <span>{loggingOut ? 'Signing Out...' : 'Logout'}</span>
           </button>
         </nav>
 
@@ -195,8 +228,7 @@ export function QueueWorkspace({
               : 'API Offline'}
           </div>
           <p className="sidebar-foot-note">
-            WKBN v{health ? health.version : '0.1.0'} &middot; Wait Less. Live
-            More.
+            WKBN v{health ? health.version : '0.2.0'} &middot; Authenticated
           </p>
         </div>
       </aside>
@@ -220,10 +252,12 @@ export function QueueWorkspace({
               Menu
             </button>
             <div>
-              <h1 className="workspace-title">WKBN Queue Workspace</h1>
+              <h1 className="workspace-title">
+                {primaryOrg ? `${primaryOrg.name} — Workspace` : 'WKBN Queue Workspace'}
+              </h1>
               <p className="workspace-subtitle">
-                Manage virtual queues, issue sequential tokens, and track live
-                wait times.
+                Signed in as {user?.full_name || user?.email} &middot; Manage
+                your organization&apos;s queues and tokens.
               </p>
             </div>
           </div>
@@ -251,7 +285,7 @@ export function QueueWorkspace({
 
         <div className="workspace-kpis">
           <div className="dark-kpi-card">
-            <span className="kpi-label">Active Queues</span>
+            <span className="kpi-label">Your Queues</span>
             <strong className="kpi-value">{queues.length}</strong>
           </div>
           <div className="dark-kpi-card">
@@ -300,16 +334,30 @@ export function QueueWorkspace({
               <div>
                 <h2 className="dark-card-title">Virtual Queues</h2>
                 <p className="dark-card-subtitle">
-                  Select a queue to issue tokens or advance the counter.
+                  Only queues belonging to your owned organizations are shown.
                 </p>
               </div>
             </div>
 
             {showCreateQueue && (
-              <form
-                className="dark-form-panel"
-                onSubmit={handleCreateQueue}
-              >
+              <form className="dark-form-panel" onSubmit={handleCreateQueue}>
+                {organizations.length > 1 && (
+                  <div className="dark-field">
+                    <label htmlFor="ws-org-select">Organization</label>
+                    <select
+                      id="ws-org-select"
+                      value={effectiveOrgId}
+                      onChange={(e) => setSelectedOrgId(e.target.value)}
+                    >
+                      {organizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {org.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="dark-field">
                   <label htmlFor="ws-queue-name">Queue Name</label>
                   <input

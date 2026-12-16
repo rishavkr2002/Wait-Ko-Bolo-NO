@@ -1,13 +1,16 @@
-"""API views for Wait Ko Bolo NO (WKBN) foundation."""
+"""API views for Wait Ko Bolo NO (WKBN) queue and organization management."""
 
 from django.db import connection, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Organization, Queue, QueueToken
+from .permissions import IsOrganizationOwner, IsQueueOwner
 from .serializers import (
     JoinQueueSerializer,
     OrganizationSerializer,
@@ -17,14 +20,24 @@ from .serializers import (
 
 
 class HealthCheckView(APIView):
-    """Health check endpoint verifying backend API and SQLite connectivity."""
+    """Public health check endpoint verifying backend API and SQLite connectivity."""
+
+    permission_classes = [AllowAny]
 
     def get(self, request):
         db_status = 'ok'
+        active_queues_count = 0
+        waiting_tokens_count = 0
         try:
             with connection.cursor() as cursor:
                 cursor.execute('SELECT 1;')
                 cursor.fetchone()
+            active_queues_count = Queue.objects.filter(
+                status=Queue.Status.OPEN
+            ).count()
+            waiting_tokens_count = QueueToken.objects.filter(
+                status=QueueToken.Status.WAITING
+            ).count()
         except Exception:
             db_status = 'error'
 
@@ -39,32 +52,81 @@ class HealthCheckView(APIView):
                 'service': 'Wait Ko Bolo NO',
                 'short_name': 'WKBN',
                 'tagline': 'Wait Less. Live More.',
-                'version': '0.1.0',
+                'version': '0.2.0',
                 'database': db_status,
+                'active_queues_count': active_queues_count,
+                'waiting_tokens_count': waiting_tokens_count,
             },
             status=http_status,
         )
 
 
 class OrganizationListCreateView(generics.ListCreateAPIView):
-    """List organizations or create a new organization."""
+    """List organizations owned by the authenticated user or create a new one."""
 
-    queryset = Organization.objects.filter(is_active=True)
     serializer_class = OrganizationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Organization.objects.filter(
+            owner=self.request.user,
+            is_active=True,
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+
+class OrganizationDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Retrieve, update, or delete an organization owned by the current user."""
+
+    queryset = Organization.objects.all()
+    serializer_class = OrganizationSerializer
+    permission_classes = [IsAuthenticated, IsOrganizationOwner]
 
 
 class QueueListCreateView(generics.ListCreateAPIView):
-    """List virtual queues or create a new queue."""
+    """List queues owned by the authenticated user or create a new queue."""
+
+    serializer_class = QueueSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Queue.objects.select_related('organization').filter(
+            organization__owner=self.request.user
+        )
+
+    def perform_create(self, serializer):
+        organization = serializer.validated_data.get('organization')
+        if organization is not None:
+            if organization.owner_id != self.request.user.id:
+                raise PermissionDenied(
+                    'You can only create queues for organizations you own.'
+                )
+        else:
+            organization = Organization.objects.filter(
+                owner=self.request.user,
+                is_active=True,
+            ).first()
+            if organization is None:
+                display_name = (
+                    self.request.user.get_full_name()
+                    or self.request.user.email
+                    or self.request.user.username
+                )
+                organization = Organization.objects.create(
+                    owner=self.request.user,
+                    name=f"{display_name}'s Organization",
+                )
+        serializer.save(organization=organization)
+
+
+class QueueDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Retrieve, update, or delete a queue owned by the current user."""
 
     queryset = Queue.objects.select_related('organization').all()
     serializer_class = QueueSerializer
-
-
-class QueueDetailView(generics.RetrieveAPIView):
-    """Retrieve details and active tokens for a specific queue."""
-
-    queryset = Queue.objects.select_related('organization').all()
-    serializer_class = QueueSerializer
+    permission_classes = [IsAuthenticated, IsQueueOwner]
 
     def retrieve(self, request, *args, **kwargs):
         queue = self.get_object()
@@ -79,7 +141,9 @@ class QueueDetailView(generics.RetrieveAPIView):
 
 
 class JoinQueueView(APIView):
-    """Allow a customer to join a queue and receive an atomic sequential token."""
+    """Allow a customer to join an open queue and receive an atomic sequential token."""
+
+    permission_classes = [AllowAny]
 
     def post(self, request, pk: int):
         serializer = JoinQueueSerializer(data=request.data)
@@ -115,9 +179,17 @@ class JoinQueueView(APIView):
 
 
 class CallNextTokenView(APIView):
-    """Advance a queue by completing the current serving token and calling the next."""
+    """Advance an owned queue by completing the current serving token and calling the next."""
+
+    permission_classes = [IsAuthenticated, IsQueueOwner]
 
     def post(self, request, pk: int):
+        queue_obj = get_object_or_404(
+            Queue.objects.select_related('organization'),
+            pk=pk,
+        )
+        self.check_object_permissions(request, queue_obj)
+
         with transaction.atomic():
             queue = get_object_or_404(Queue.objects.select_for_update(), pk=pk)
             now = timezone.now()
@@ -170,6 +242,8 @@ class CallNextTokenView(APIView):
 
 class TokenTrackingView(APIView):
     """Look up live tracking info by token ID or token code."""
+
+    permission_classes = [AllowAny]
 
     def get(self, request, identifier: str):
         token = None

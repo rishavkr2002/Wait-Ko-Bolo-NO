@@ -1,13 +1,17 @@
 export function DashboardPreviewSection({
+  user,
   queues,
   health,
   onOpenWorkspace,
+  onOpenAuth,
 }) {
-  const totalWaiting = queues.reduce(
-    (sum, queue) => sum + (queue.waiting_count || 0),
-    0
-  )
-  const previewQueues = queues.slice(0, 3)
+  const queueCount = user
+    ? queues.length
+    : (health?.active_queues_count ?? 0)
+  const totalWaiting = user
+    ? queues.reduce((sum, queue) => sum + (queue.waiting_count || 0), 0)
+    : (health?.waiting_tokens_count ?? 0)
+  const previewQueues = user ? queues.slice(0, 3) : []
 
   return (
     <section id="dashboard-preview" className="section-block">
@@ -19,7 +23,7 @@ export function DashboardPreviewSection({
           </h2>
           <p className="section-subtitle">
             Monitor active counters, waiting counts, and live token progression
-            inside a unified dark SaaS workspace.
+            inside a protected, organization-scoped dark SaaS workspace.
           </p>
         </div>
 
@@ -36,12 +40,15 @@ export function DashboardPreviewSection({
               className="btn btn-gradient btn-sm"
               onClick={onOpenWorkspace}
             >
-              Open Full Workspace
+              {user ? 'Open Full Workspace' : 'Sign In for Workspace'}
             </button>
           </div>
 
           <div className="preview-shell">
-            <aside className="preview-sidebar" aria-label="Dashboard Preview Sidebar">
+            <aside
+              className="preview-sidebar"
+              aria-label="Dashboard Preview Sidebar"
+            >
               <div className="preview-sidebar-brand">
                 <span className="brand-wordmark-badge sm">WKBN</span>
                 <span>Console</span>
@@ -80,8 +87,10 @@ export function DashboardPreviewSection({
             <div className="preview-main">
               <div className="preview-kpi-row">
                 <div className="preview-kpi-card">
-                  <span className="kpi-label">Active Queues</span>
-                  <strong className="kpi-value">{queues.length}</strong>
+                  <span className="kpi-label">
+                    {user ? 'Your Queues' : 'Active Queues'}
+                  </span>
+                  <strong className="kpi-value">{queueCount}</strong>
                 </div>
                 <div className="preview-kpi-card">
                   <span className="kpi-label">Customers Waiting</span>
@@ -97,21 +106,46 @@ export function DashboardPreviewSection({
 
               <div className="preview-board">
                 <div className="preview-board-head">
-                  <h3>Live Queue Snapshot</h3>
+                  <h3>
+                    {user ? 'Your Organization Queue Snapshot' : 'Protected Queue Console'}
+                  </h3>
                   <button
                     type="button"
                     className="link-button"
                     onClick={onOpenWorkspace}
                   >
-                    Manage Queues &rarr;
+                    {user ? 'Manage Queues →' : 'Sign In →'}
                   </button>
                 </div>
 
-                {previewQueues.length === 0 ? (
+                {!user ? (
                   <div className="preview-empty">
                     <p>
-                      No queues created in SQLite yet. Open the Live Workspace
-                      to create your first virtual queue and issue real tokens.
+                      Sign in or create an organization account to access your
+                      protected queue board, create queues, and advance tokens.
+                    </p>
+                    <div className="preview-empty-actions">
+                      <button
+                        type="button"
+                        className="btn btn-gradient"
+                        onClick={() => onOpenAuth('register')}
+                      >
+                        Create Account
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline-dark"
+                        onClick={() => onOpenAuth('login')}
+                      >
+                        Login
+                      </button>
+                    </div>
+                  </div>
+                ) : previewQueues.length === 0 ? (
+                  <div className="preview-empty">
+                    <p>
+                      No queues created for your organization yet. Open the Live
+                      Workspace to create your first virtual queue.
                     </p>
                     <button
                       type="button"

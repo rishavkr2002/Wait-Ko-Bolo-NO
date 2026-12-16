@@ -2,13 +2,20 @@
 
 from django.contrib import admin
 
-from .models import Organization, Queue, QueueToken
+from .models import Organization, Queue, QueueToken, UserProfile
+
+
+@admin.register(UserProfile)
+class UserProfileAdmin(admin.ModelAdmin):
+    list_display = ('user', 'full_name', 'created_at')
+    search_fields = ('user__email', 'user__username', 'full_name')
 
 
 @admin.register(Organization)
 class OrganizationAdmin(admin.ModelAdmin):
-    list_display = ('name', 'category', 'is_active', 'created_at')
-    search_fields = ('name', 'category')
+    list_display = ('name', 'owner', 'category', 'is_active', 'created_at')
+    list_filter = ('is_active', 'category')
+    search_fields = ('name', 'category', 'owner__email')
     prepopulated_fields = {'slug': ('name',)}
 
 

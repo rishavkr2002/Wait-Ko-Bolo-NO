@@ -1,12 +1,35 @@
 """Core models for Wait Ko Bolo NO (WKBN) virtual queue management."""
 
+from django.conf import settings
 from django.db import models
 from django.utils.text import slugify
+
+
+class UserProfile(models.Model):
+    """Extended profile metadata for an authenticated WKBN user."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='profile',
+    )
+    full_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return self.full_name or self.user.email or self.user.username
 
 
 class Organization(models.Model):
     """Business or service organization that hosts virtual queues."""
 
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='organizations',
+        null=True,
+        blank=True,
+    )
     name = models.CharField(max_length=120)
     slug = models.SlugField(max_length=140, unique=True, blank=True)
     category = models.CharField(max_length=80, default='General Service')

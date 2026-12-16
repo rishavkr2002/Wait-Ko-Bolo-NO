@@ -1,13 +1,16 @@
 export function HeroSection({
+  user,
   health,
   queues,
   onOpenWorkspace,
   onOpenAuth,
 }) {
-  const totalWaiting = queues.reduce(
-    (sum, queue) => sum + (queue.waiting_count || 0),
-    0
-  )
+  const queueCount = user
+    ? queues.length
+    : (health?.active_queues_count ?? 0)
+  const totalWaiting = user
+    ? queues.reduce((sum, queue) => sum + (queue.waiting_count || 0), 0)
+    : (health?.waiting_tokens_count ?? 0)
 
   return (
     <section className="hero-section">
@@ -39,21 +42,25 @@ export function HeroSection({
               className="btn btn-gradient btn-lg"
               onClick={onOpenWorkspace}
             >
-              Launch Live Queue Workspace
+              {user ? 'Open My Queue Workspace' : 'Launch Live Queue Workspace'}
             </button>
-            <button
-              type="button"
-              className="btn btn-outline-dark btn-lg"
-              onClick={() => onOpenAuth('register')}
-            >
-              Create Organization Account
-            </button>
+            {!user && (
+              <button
+                type="button"
+                className="btn btn-outline-dark btn-lg"
+                onClick={() => onOpenAuth('register')}
+              >
+                Create Organization Account
+              </button>
+            )}
           </div>
 
           <div className="hero-metrics-bar">
             <div className="hero-metric">
-              <span className="hero-metric-value">{queues.length}</span>
-              <span className="hero-metric-label">Live Queues</span>
+              <span className="hero-metric-value">{queueCount}</span>
+              <span className="hero-metric-label">
+                {user ? 'Your Queues' : 'Live Queues'}
+              </span>
             </div>
             <div className="hero-metric-divider" />
             <div className="hero-metric">
@@ -96,8 +103,8 @@ export function HeroSection({
                 <strong className="spotlight-value">Sequential FIFO</strong>
               </div>
               <div className="spotlight-stat-box">
-                <span className="spotlight-label">Tracking</span>
-                <strong className="spotlight-value">Real-Time ETA</strong>
+                <span className="spotlight-label">Access Control</span>
+                <strong className="spotlight-value">Owner Protected</strong>
               </div>
             </div>
 
@@ -108,7 +115,7 @@ export function HeroSection({
                 className="link-button"
                 onClick={onOpenWorkspace}
               >
-                Try Live Now &rarr;
+                {user ? 'Go to Workspace →' : 'Sign In to Manage →'}
               </button>
             </div>
           </div>

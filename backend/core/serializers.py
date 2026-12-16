@@ -19,7 +19,6 @@ def compute_token_tracking(token: QueueToken) -> dict:
             status=QueueToken.Status.WAITING,
             token_number__lt=token.token_number,
         ).count()
-        # Add 1 if someone else is currently being served ahead of this waiting token
         position_ahead = ahead_count + (1 if serving_token else 0)
         estimated_wait_minutes = position_ahead * queue.avg_service_minutes
     else:
@@ -36,10 +35,13 @@ def compute_token_tracking(token: QueueToken) -> dict:
 class OrganizationSerializer(serializers.ModelSerializer):
     """Serializer for business/service organizations."""
 
+    owner_id = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = Organization
         fields = [
             'id',
+            'owner_id',
             'name',
             'slug',
             'category',
@@ -47,7 +49,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'is_active',
             'created_at',
         ]
-        read_only_fields = ['id', 'slug', 'created_at']
+        read_only_fields = ['id', 'owner_id', 'slug', 'created_at']
 
 
 class QueueTokenSerializer(serializers.ModelSerializer):

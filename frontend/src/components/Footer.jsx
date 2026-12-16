@@ -2,9 +2,16 @@ import { BrandLogo } from './BrandLogo'
 
 const CURRENT_YEAR = new Date().getFullYear()
 
-export function Footer({ health, onNavigateView, onOpenAuth }) {
+export function Footer({
+  user,
+  health,
+  onNavigateLanding,
+  onOpenWorkspace,
+  onOpenAuth,
+  onLogout,
+}) {
   function scrollToSection(id) {
-    onNavigateView('landing')
+    onNavigateLanding()
     setTimeout(() => {
       document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })
     }, 60)
@@ -14,7 +21,7 @@ export function Footer({ health, onNavigateView, onOpenAuth }) {
     <footer className="saas-footer">
       <div className="container footer-grid">
         <div className="footer-brand-col">
-          <BrandLogo onClick={() => onNavigateView('landing')} />
+          <BrandLogo onClick={onNavigateLanding} />
           <p className="footer-summary">
             Virtual Queue Management System built to eliminate physical lines
             and respect everyone&apos;s time.
@@ -51,24 +58,36 @@ export function Footer({ health, onNavigateView, onOpenAuth }) {
           <button
             type="button"
             className="footer-link"
-            onClick={() => onNavigateView('workspace')}
+            onClick={onOpenWorkspace}
           >
             Live Queue Workspace
           </button>
-          <button
-            type="button"
-            className="footer-link"
-            onClick={() => onOpenAuth('login')}
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            className="footer-link"
-            onClick={() => onOpenAuth('register')}
-          >
-            Register Organization
-          </button>
+          {user ? (
+            <button
+              type="button"
+              className="footer-link"
+              onClick={onLogout}
+            >
+              Logout ({user.email})
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="footer-link"
+                onClick={() => onOpenAuth('login')}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                className="footer-link"
+                onClick={() => onOpenAuth('register')}
+              >
+                Register Organization
+              </button>
+            </>
+          )}
         </div>
 
         <div className="footer-col">
@@ -87,8 +106,7 @@ export function Footer({ health, onNavigateView, onOpenAuth }) {
 
       <div className="container footer-bottom">
         <span>
-          &copy; {CURRENT_YEAR} Wait Ko Bolo NO (WKBN). All rights
-          reserved.
+          &copy; {CURRENT_YEAR} Wait Ko Bolo NO (WKBN). All rights reserved.
         </span>
         <span>Wait Less. Live More.</span>
       </div>

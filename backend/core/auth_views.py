@@ -1,0 +1,94 @@
+"""Authentication API views for Wait Ko Bolo NO (WKBN)."""
+
+from django.contrib.auth import get_user_model, logout
+from django.db.models import Q
+from rest_framework import status
+from rest_framework.authtoken.models import Token
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .auth_serializers import LoginSerializer, RegisterSerializer, serialize_user
+from .models import Organization
+from .serializers import OrganizationSerializer
+
+User = get_user_model()
+
+
+def _user_auth_payload(user, token: Token | None = None) -> dict:
+    organizations = Organization.objects.filter(owner=user, is_active=True)
+    payload = {
+        'user': serialize_user(user),
+        'organizations': OrganizationSerializer(organizations, many=True).data,
+    }
+    if token is not None:
+        payload['token'] = token.key
+    return payload
+
+
+class RegisterView(APIView):
+    """Register a new WKBN user and create their initial organization."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response(
+            _user_auth_payload(user, token=token),
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class LoginView(APIView):
+    """Authenticate an existing WKBN user via email and password."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        email = serializer.validated_data['email'].strip().lower()
+        password = serializer.validated_data['password']
+
+        user = User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email)
+        ).first()
+
+        if user is None or not user.check_password(password) or not user.is_active:
+            return Response(
+                {'detail': 'Invalid email or password.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response(_user_auth_payload(user, token=token), status=status.HTTP_200_OK)
+
+
+class LogoutView(APIView):
+    """Revoke the current user's API token and end any active session."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if isinstance(request.auth, Token):
+            Token.objects.filter(pk=request.auth.pk).delete()
+        else:
+            Token.objects.filter(user=request.user).delete()
+        logout(request)
+        return Response(
+            {'detail': 'Logged out successfully.'},
+            status=status.HTTP_200_OK,
+        )
+
+
+class CurrentUserView(APIView):
+    """Return the authenticated user's profile and owned organizations."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(_user_auth_payload(request.user), status=status.HTTP_200_OK)

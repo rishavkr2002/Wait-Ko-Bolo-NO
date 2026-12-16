@@ -1,25 +1,73 @@
 const RAW_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '')
+const TOKEN_STORAGE_KEY = 'wkbn_auth_token'
+
+export function getStoredToken() {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setStoredToken(token) {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token)
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage access errors in restricted browser contexts
+  }
+}
+
+function extractErrorMessage(data, statusCode) {
+  if (!data) {
+    return `Request failed with status ${statusCode}`
+  }
+  if (typeof data.detail === 'string') {
+    return data.detail
+  }
+  if (typeof data === 'object') {
+    const parts = []
+    for (const [field, value] of Object.entries(data)) {
+      const text = Array.isArray(value) ? value.join(' ') : String(value)
+      if (field === 'non_field_errors') {
+        parts.push(text)
+      } else {
+        parts.push(`${field.replace(/_/g, ' ')}: ${text}`)
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join(' | ')
+    }
+  }
+  return `Request failed with status ${statusCode}`
+}
 
 async function request(path, options = {}) {
   const url = `${API_BASE_URL}${path}`
+  const token = getStoredToken()
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  }
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Token ${token}`
+  }
+
   const response = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
     ...options,
+    headers,
   })
 
   const data = await response.json().catch(() => null)
   if (!response.ok) {
-    const message =
-      data?.detail ||
-      (data && typeof data === 'object'
-        ? Object.values(data).flat().join(' ')
-        : null) ||
-      `Request failed with status ${response.status}`
-    throw new Error(message)
+    const error = new Error(extractErrorMessage(data, response.status))
+    error.status = response.status
+    error.data = data
+    throw error
   }
 
   return data
@@ -27,6 +75,22 @@ async function request(path, options = {}) {
 
 export const apiClient = {
   getHealth: () => request('/api/health/'),
+  register: (payload) =>
+    request('/api/auth/register/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (payload) =>
+    request('/api/auth/login/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () =>
+    request('/api/auth/logout/', {
+      method: 'POST',
+    }),
+  getCurrentUser: () => request('/api/auth/me/'),
+  getOrganizations: () => request('/api/organizations/'),
   getQueues: () => request('/api/queues/'),
   createQueue: (payload) =>
     request('/api/queues/', {

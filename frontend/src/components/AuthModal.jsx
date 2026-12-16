@@ -1,30 +1,64 @@
 import { useState } from 'react'
+import { apiClient } from '../api/client'
 import { BrandLogo } from './BrandLogo'
 
 export function AuthModal({
   isOpen,
   initialMode = 'login',
+  noticeMessage = '',
   onClose,
-  onContinueWorkspace,
+  onAuthSuccess,
 }) {
   const [mode, setMode] = useState(initialMode)
-  const [orgName, setOrgName] = useState('')
+  const [fullName, setFullName] = useState('')
+  const [organizationName, setOrganizationName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [submittedNotice, setSubmittedNotice] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
 
   if (!isOpen) return null
 
   const isRegister = mode === 'register'
 
-  function handleSubmit(event) {
-    event.preventDefault()
-    setSubmittedNotice(true)
-  }
-
   function switchMode(nextMode) {
     setMode(nextMode)
-    setSubmittedNotice(false)
+    setErrorMessage('')
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    setErrorMessage('')
+
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !password) {
+      setErrorMessage('Email and password are required.')
+      return
+    }
+    if (isRegister && password.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const payload = isRegister
+        ? await apiClient.register({
+            full_name: fullName.trim(),
+            organization_name: organizationName.trim(),
+            email: trimmedEmail,
+            password,
+          })
+        : await apiClient.login({
+            email: trimmedEmail,
+            password,
+          })
+      onAuthSuccess(payload)
+    } catch (err) {
+      setErrorMessage(err.message || 'Authentication failed. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -53,6 +87,7 @@ export function AuthModal({
             type="button"
             className={`auth-tab ${!isRegister ? 'active' : ''}`}
             onClick={() => switchMode('login')}
+            disabled={submitting}
           >
             Login
           </button>
@@ -60,6 +95,7 @@ export function AuthModal({
             type="button"
             className={`auth-tab ${isRegister ? 'active' : ''}`}
             onClick={() => switchMode('register')}
+            disabled={submitting}
           >
             Register
           </button>
@@ -72,23 +108,51 @@ export function AuthModal({
         </h2>
         <p className="auth-subtext">
           {isRegister
-            ? 'Set up virtual queues and digital tokens for your organization.'
+            ? 'Register your account and organization to manage virtual queues.'
             : 'Access your organization queues and counter controls.'}
         </p>
 
+        {noticeMessage && (
+          <div className="auth-info-banner" role="status">
+            {noticeMessage}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div className="auth-error-banner" role="alert">
+            {errorMessage}
+          </div>
+        )}
+
         <form className="dark-form-stack" onSubmit={handleSubmit}>
           {isRegister && (
-            <div className="dark-field">
-              <label htmlFor="auth-org">Organization / Business Name</label>
-              <input
-                id="auth-org"
-                type="text"
-                placeholder="e.g., City Care Clinic"
-                value={orgName}
-                onChange={(e) => setOrgName(e.target.value)}
-                required
-              />
-            </div>
+            <>
+              <div className="dark-field">
+                <label htmlFor="auth-full-name">Full Name</label>
+                <input
+                  id="auth-full-name"
+                  type="text"
+                  placeholder="e.g., Rishav Kumar"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  disabled={submitting}
+                  required
+                />
+              </div>
+
+              <div className="dark-field">
+                <label htmlFor="auth-org">Organization / Business Name</label>
+                <input
+                  id="auth-org"
+                  type="text"
+                  placeholder="e.g., City Care Clinic"
+                  value={organizationName}
+                  onChange={(e) => setOrganizationName(e.target.value)}
+                  disabled={submitting}
+                  required
+                />
+              </div>
+            </>
           )}
 
           <div className="dark-field">
@@ -99,6 +163,7 @@ export function AuthModal({
               placeholder="you@organization.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              disabled={submitting}
               required
             />
           </div>
@@ -108,38 +173,30 @@ export function AuthModal({
             <input
               id="auth-password"
               type="password"
-              placeholder="Enter password"
+              placeholder={
+                isRegister ? 'Minimum 8 characters' : 'Enter your password'
+              }
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              disabled={submitting}
               required
             />
           </div>
 
-          <button type="submit" className="btn btn-gradient">
-            {isRegister ? 'Request Account Setup' : 'Sign In'}
+          <button
+            type="submit"
+            className="btn btn-gradient"
+            disabled={submitting}
+          >
+            {submitting
+              ? isRegister
+                ? 'Creating Account...'
+                : 'Signing In...'
+              : isRegister
+                ? 'Create Account & Continue'
+                : 'Sign In'}
           </button>
         </form>
-
-        {submittedNotice && (
-          <div className="auth-info-banner" role="status">
-            <strong>Authentication API Upcoming:</strong> Backend user and
-            organization authentication endpoints will be enabled in the next
-            milestone. You can use the live queue system immediately below.
-          </div>
-        )}
-
-        <div className="auth-modal-footer">
-          <button
-            type="button"
-            className="btn btn-outline-dark"
-            onClick={() => {
-              onClose()
-              onContinueWorkspace()
-            }}
-          >
-            Open Live Queue Workspace Now &rarr;
-          </button>
-        </div>
       </div>
     </div>
   )
