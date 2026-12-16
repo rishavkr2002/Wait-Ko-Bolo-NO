@@ -68,10 +68,7 @@ class OrganizationListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return Organization.objects.filter(
-            owner=self.request.user,
-            is_active=True,
-        )
+        return Organization.objects.filter(owner=self.request.user)
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
@@ -92,9 +89,20 @@ class QueueListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return Queue.objects.select_related('organization').filter(
+        queryset = Queue.objects.select_related('organization').filter(
             organization__owner=self.request.user
         )
+        organization_id = self.request.query_params.get('organization')
+        if organization_id:
+            if not organization_id.isdigit():
+                return queryset.none()
+            org = get_object_or_404(Organization, pk=int(organization_id))
+            if org.owner_id != self.request.user.id:
+                raise PermissionDenied(
+                    'You do not have permission to view queues for this organization.'
+                )
+            queryset = queryset.filter(organization_id=org.id)
+        return queryset
 
     def perform_create(self, serializer):
         organization = serializer.validated_data.get('organization')
@@ -106,7 +114,6 @@ class QueueListCreateView(generics.ListCreateAPIView):
         else:
             organization = Organization.objects.filter(
                 owner=self.request.user,
-                is_active=True,
             ).first()
             if organization is None:
                 display_name = (
@@ -118,7 +125,15 @@ class QueueListCreateView(generics.ListCreateAPIView):
                     owner=self.request.user,
                     name=f"{display_name}'s Organization",
                 )
-        serializer.save(organization=organization)
+
+        avg_minutes = serializer.validated_data.get('avg_service_minutes')
+        if avg_minutes is None:
+            serializer.save(
+                organization=organization,
+                avg_service_minutes=organization.default_avg_service_minutes,
+            )
+        else:
+            serializer.save(organization=organization)
 
 
 class QueueDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -150,7 +165,20 @@ class JoinQueueView(APIView):
         serializer.is_valid(raise_exception=True)
 
         with transaction.atomic():
-            queue = get_object_or_404(Queue.objects.select_for_update(), pk=pk)
+            queue = get_object_or_404(
+                Queue.objects.select_related('organization').select_for_update(),
+                pk=pk,
+            )
+            if queue.organization and (
+                not queue.organization.is_active
+                or not queue.organization.accepting_walkins
+            ):
+                return Response(
+                    {
+                        'detail': f'"{queue.organization.name}" is currently not accepting new queue entries.'
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if queue.status != Queue.Status.OPEN:
                 return Response(
                     {

@@ -285,3 +285,168 @@ class FoundationAPITests(APITestCase):
         join_url = reverse('queue-join', kwargs={'pk': self.queue.pk})
         response = self.client.post(join_url, {'customer_name': 'Rohan'}, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class OrganizationManagementTests(APITestCase):
+    def setUp(self):
+        self.register_url = reverse('auth-register')
+        self.org_list_url = reverse('organization-list-create')
+        self.queue_list_url = reverse('queue-list-create')
+
+        user_a_res = self.client.post(
+            self.register_url,
+            {
+                'full_name': 'Owner A',
+                'email': 'orga@wkbn.test',
+                'password': 'StrongPassword123!',
+                'organization_name': 'Primary Clinic',
+            },
+            format='json',
+        ).data
+        self.token_a = user_a_res['token']
+        self.org_a_id = user_a_res['organizations'][0]['id']
+
+        user_b_res = self.client.post(
+            self.register_url,
+            {
+                'full_name': 'Owner B',
+                'email': 'orgb@wkbn.test',
+                'password': 'StrongPassword123!',
+                'organization_name': 'Competitor Lab',
+            },
+            format='json',
+        ).data
+        self.token_b = user_b_res['token']
+        self.org_b_id = user_b_res['organizations'][0]['id']
+
+    def test_create_organization_with_full_profile(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        payload = {
+            'name': 'Metro Dental Studio',
+            'category': 'Healthcare',
+            'description': 'Appointments and walk-in dental triage.',
+            'email': 'desk@metrodental.test',
+            'phone': '+91 98765 43210',
+            'address': '42 MG Road, Bengaluru',
+            'logo': 'https://example.com/logo.png',
+            'default_avg_service_minutes': 12,
+            'accepting_walkins': True,
+        }
+        response = self.client.post(self.org_list_url, payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['name'], 'Metro Dental Studio')
+        self.assertEqual(response.data['email'], 'desk@metrodental.test')
+        self.assertEqual(response.data['phone'], '+91 98765 43210')
+        self.assertEqual(response.data['address'], '42 MG Road, Bengaluru')
+        self.assertEqual(response.data['logo'], 'https://example.com/logo.png')
+        self.assertEqual(response.data['default_avg_service_minutes'], 12)
+        self.assertTrue(response.data['slug'].startswith('metro-dental-studio'))
+
+        list_res = self.client.get(self.org_list_url)
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_res.data), 2)
+
+    def test_organization_validation_rejects_invalid_inputs(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        bad_payload = {
+            'name': 'A',
+            'email': 'not-an-email',
+            'phone': 'abc',
+            'logo': 'not-a-url',
+            'default_avg_service_minutes': 0,
+        }
+        response = self.client.post(self.org_list_url, bad_payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        for field in ('name', 'email', 'phone', 'logo', 'default_avg_service_minutes'):
+            self.assertIn(field, response.data)
+
+    def test_retrieve_and_update_organization_profile_and_settings(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        detail_url = reverse('organization-detail', kwargs={'pk': self.org_a_id})
+
+        get_res = self.client.get(detail_url)
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_res.data['name'], 'Primary Clinic')
+
+        patch_res = self.client.patch(
+            detail_url,
+            {
+                'name': 'Primary Care Hub',
+                'description': 'Updated multi-counter outpatient center.',
+                'email': 'care@primaryhub.test',
+                'phone': '+91 91234 56789',
+                'address': '10 Park Street, Kolkata',
+                'accepting_walkins': False,
+                'default_avg_service_minutes': 8,
+            },
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['name'], 'Primary Care Hub')
+        self.assertEqual(patch_res.data['email'], 'care@primaryhub.test')
+        self.assertFalse(patch_res.data['accepting_walkins'])
+        self.assertEqual(patch_res.data['default_avg_service_minutes'], 8)
+
+        # Verify queue creation respects disabled walk-ins setting on join
+        queue_res = self.client.post(
+            self.queue_list_url,
+            {'name': 'Triage', 'organization': self.org_a_id},
+            format='json',
+        )
+        self.assertEqual(queue_res.status_code, status.HTTP_201_CREATED)
+        join_res = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_res.data['id']}),
+            {'customer_name': 'Visitor'},
+            format='json',
+        )
+        self.assertEqual(join_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_unauthorized_organization_access_rejected(self):
+        detail_b = reverse('organization-detail', kwargs={'pk': self.org_b_id})
+
+        # Unauthenticated
+        self.client.credentials()
+        self.assertEqual(self.client.get(detail_b).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Wrong owner (Owner A accessing Owner B's organization)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        self.assertEqual(self.client.get(detail_b).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            self.client.patch(detail_b, {'name': 'Hacked'}, format='json').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(self.client.delete(detail_b).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner A filtering queues by Owner B's organization ID
+        self.assertEqual(
+            self.client.get(f'{self.queue_list_url}?organization={self.org_b_id}').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_cross_organization_queue_isolation_for_same_owner(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        org2_res = self.client.post(
+            self.org_list_url,
+            {'name': 'Branch Two', 'category': 'Banking & Finance'},
+            format='json',
+        )
+        self.assertEqual(org2_res.status_code, status.HTTP_201_CREATED)
+        org2_id = org2_res.data['id']
+
+        self.client.post(
+            self.queue_list_url,
+            {'name': 'Primary Queue', 'organization': self.org_a_id},
+            format='json',
+        )
+        self.client.post(
+            self.queue_list_url,
+            {'name': 'Branch Queue', 'organization': org2_id},
+            format='json',
+        )
+
+        org1_queues = self.client.get(f'{self.queue_list_url}?organization={self.org_a_id}')
+        org2_queues = self.client.get(f'{self.queue_list_url}?organization={org2_id}')
+        self.assertEqual(len(org1_queues.data), 1)
+        self.assertEqual(org1_queues.data[0]['name'], 'Primary Queue')
+        self.assertEqual(len(org2_queues.data), 1)
+        self.assertEqual(org2_queues.data[0]['name'], 'Branch Queue')

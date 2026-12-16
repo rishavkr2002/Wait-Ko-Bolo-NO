@@ -91,7 +91,24 @@ export const apiClient = {
     }),
   getCurrentUser: () => request('/api/auth/me/'),
   getOrganizations: () => request('/api/organizations/'),
-  getQueues: () => request('/api/queues/'),
+  getOrganization: (organizationId) =>
+    request(`/api/organizations/${organizationId}/`),
+  createOrganization: (payload) =>
+    request('/api/organizations/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateOrganization: (organizationId, payload) =>
+    request(`/api/organizations/${organizationId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  getQueues: (organizationId = null) =>
+    request(
+      organizationId
+        ? `/api/queues/?organization=${encodeURIComponent(organizationId)}`
+        : '/api/queues/'
+    ),
   createQueue: (payload) =>
     request('/api/queues/', {
       method: 'POST',

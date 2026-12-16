@@ -16,7 +16,7 @@ User = get_user_model()
 
 
 def _user_auth_payload(user, token: Token | None = None) -> dict:
-    organizations = Organization.objects.filter(owner=user, is_active=True)
+    organizations = Organization.objects.filter(owner=user)
     payload = {
         'user': serialize_user(user),
         'organizations': OrganizationSerializer(organizations, many=True).data,

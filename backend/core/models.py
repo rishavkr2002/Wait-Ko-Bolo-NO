@@ -34,11 +34,18 @@ class Organization(models.Model):
     slug = models.SlugField(max_length=140, unique=True, blank=True)
     category = models.CharField(max_length=80, default='General Service')
     description = models.TextField(blank=True)
+    email = models.EmailField(max_length=150, blank=True)
+    phone = models.CharField(max_length=24, blank=True)
+    address = models.TextField(blank=True)
+    logo = models.URLField(max_length=500, blank=True)
     is_active = models.BooleanField(default=True)
+    accepting_walkins = models.BooleanField(default=True)
+    default_avg_service_minutes = models.PositiveIntegerField(default=5)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['name']
+        ordering = ['name', 'id']
 
     def save(self, *args, **kwargs):
         if not self.slug:

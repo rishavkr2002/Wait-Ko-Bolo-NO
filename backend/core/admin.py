@@ -13,9 +13,18 @@ class UserProfileAdmin(admin.ModelAdmin):
 
 @admin.register(Organization)
 class OrganizationAdmin(admin.ModelAdmin):
-    list_display = ('name', 'owner', 'category', 'is_active', 'created_at')
-    list_filter = ('is_active', 'category')
-    search_fields = ('name', 'category', 'owner__email')
+    list_display = (
+        'name',
+        'owner',
+        'category',
+        'email',
+        'phone',
+        'is_active',
+        'accepting_walkins',
+        'created_at',
+    )
+    list_filter = ('is_active', 'accepting_walkins', 'category')
+    search_fields = ('name', 'category', 'email', 'phone', 'owner__email')
     prepopulated_fields = {'slug': ('name',)}
 
 

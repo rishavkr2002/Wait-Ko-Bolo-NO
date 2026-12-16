@@ -1,8 +1,12 @@
 """DRF serializers for Wait Ko Bolo NO (WKBN) API."""
 
+import re
+
 from rest_framework import serializers
 
 from .models import Organization, Queue, QueueToken
+
+PHONE_PATTERN = re.compile(r'^[0-9+\-\s()]{7,20}$')
 
 
 def compute_token_tracking(token: QueueToken) -> dict:
@@ -33,9 +37,11 @@ def compute_token_tracking(token: QueueToken) -> dict:
 
 
 class OrganizationSerializer(serializers.ModelSerializer):
-    """Serializer for business/service organizations."""
+    """Serializer for business/service organizations and onboarding profiles."""
 
     owner_id = serializers.IntegerField(read_only=True)
+    queue_count = serializers.SerializerMethodField()
+    waiting_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
@@ -46,10 +52,66 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'slug',
             'category',
             'description',
+            'email',
+            'phone',
+            'address',
+            'logo',
             'is_active',
+            'accepting_walkins',
+            'default_avg_service_minutes',
+            'queue_count',
+            'waiting_count',
             'created_at',
+            'updated_at',
         ]
-        read_only_fields = ['id', 'owner_id', 'slug', 'created_at']
+        read_only_fields = [
+            'id',
+            'owner_id',
+            'slug',
+            'queue_count',
+            'waiting_count',
+            'created_at',
+            'updated_at',
+        ]
+
+    def validate_name(self, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise serializers.ValidationError(
+                'Business name must be at least 2 characters long.'
+            )
+        return cleaned
+
+    def validate_category(self, value: str) -> str:
+        cleaned = value.strip()
+        return cleaned or 'General Service'
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_phone(self, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned and not PHONE_PATTERN.match(cleaned):
+            raise serializers.ValidationError(
+                'Enter a valid phone number (7–20 digits, spaces, +, -, or parentheses).'
+            )
+        return cleaned
+
+    def validate_default_avg_service_minutes(self, value: int) -> int:
+        if value < 1 or value > 240:
+            raise serializers.ValidationError(
+                'Default service duration must be between 1 and 240 minutes.'
+            )
+        return value
+
+    def get_queue_count(self, obj: Organization) -> int:
+        return obj.queues.count()
+
+    def get_waiting_count(self, obj: Organization) -> int:
+        return QueueToken.objects.filter(
+            queue__organization=obj,
+            status=QueueToken.Status.WAITING,
+        ).count()
 
 
 class QueueTokenSerializer(serializers.ModelSerializer):
@@ -128,6 +190,19 @@ class QueueSerializer(serializers.ModelSerializer):
             'next_token_number',
             'created_at',
         ]
+
+    def validate_name(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError('Queue name cannot be empty.')
+        return cleaned
+
+    def validate_avg_service_minutes(self, value: int) -> int:
+        if value < 1 or value > 240:
+            raise serializers.ValidationError(
+                'Service duration must be between 1 and 240 minutes.'
+            )
+        return value
 
     def get_organization_name(self, obj: Queue) -> str:
         return obj.organization.name if obj.organization else 'WKBN'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiClient, getStoredToken, setStoredToken } from './api/client'
 import './App.css'
 import { AuthModal } from './components/AuthModal'
@@ -10,6 +10,14 @@ import { HowItWorksSection } from './components/HowItWorksSection'
 import { Navbar } from './components/Navbar'
 import { QueueWorkspace } from './components/QueueWorkspace'
 
+function resolveActiveOrgId(orgs, preferredId) {
+  if (!orgs || orgs.length === 0) return null
+  if (preferredId && orgs.some((org) => org.id === preferredId)) {
+    return preferredId
+  }
+  return orgs[0].id
+}
+
 function App() {
   const [view, setView] = useState('landing')
   const [authModal, setAuthModal] = useState({
@@ -20,6 +28,7 @@ function App() {
 
   const [user, setUser] = useState(null)
   const [organizations, setOrganizations] = useState([])
+  const [activeOrgId, setActiveOrgId] = useState(null)
   const [authReady, setAuthReady] = useState(() => !getStoredToken())
   const [loggingOut, setLoggingOut] = useState(false)
 
@@ -28,47 +37,64 @@ function App() {
   const [loadingQueues, setLoadingQueues] = useState(false)
   const [selectedQueueId, setSelectedQueueId] = useState(null)
 
+  const activeOrganization = useMemo(
+    () => organizations.find((org) => org.id === activeOrgId) || organizations[0] || null,
+    [organizations, activeOrgId]
+  )
+
   const clearAuthSession = useCallback(() => {
     setStoredToken(null)
     setUser(null)
     setOrganizations([])
+    setActiveOrgId(null)
     setQueues([])
     setSelectedQueueId(null)
     setView('landing')
   }, [])
 
-  const loadWorkspace = useCallback(async () => {
-    setLoadingQueues(true)
-    try {
-      const healthData = await apiClient.getHealth()
-      setHealth(healthData)
+  const loadWorkspace = useCallback(
+    async (orgIdOverride = null) => {
+      setLoadingQueues(true)
+      try {
+        const healthData = await apiClient.getHealth()
+        setHealth(healthData)
 
-      if (!getStoredToken()) {
-        setQueues([])
-        return
-      }
+        if (!getStoredToken()) {
+          setQueues([])
+          return
+        }
 
-      const [meData, queueData] = await Promise.all([
-        apiClient.getCurrentUser(),
-        apiClient.getQueues(),
-      ])
-      setUser(meData.user)
-      setOrganizations(meData.organizations || [])
-      setQueues(queueData)
-      setSelectedQueueId((prev) => {
-        if (prev && queueData.some((q) => q.id === prev)) return prev
-        return queueData.length > 0 ? queueData[0].id : null
-      })
-    } catch (err) {
-      if (err.status === 401) {
-        clearAuthSession()
-      } else {
-        setHealth(null)
+        const meData = await apiClient.getCurrentUser()
+        const orgList = meData.organizations || []
+        const resolvedOrgId = resolveActiveOrgId(
+          orgList,
+          orgIdOverride ?? activeOrgId
+        )
+
+        setUser(meData.user)
+        setOrganizations(orgList)
+        setActiveOrgId(resolvedOrgId)
+
+        const queueData = resolvedOrgId
+          ? await apiClient.getQueues(resolvedOrgId)
+          : []
+        setQueues(queueData)
+        setSelectedQueueId((prev) => {
+          if (prev && queueData.some((q) => q.id === prev)) return prev
+          return queueData.length > 0 ? queueData[0].id : null
+        })
+      } catch (err) {
+        if (err.status === 401) {
+          clearAuthSession()
+        } else {
+          setHealth(null)
+        }
+      } finally {
+        setLoadingQueues(false)
       }
-    } finally {
-      setLoadingQueues(false)
-    }
-  }, [clearAuthSession])
+    },
+    [activeOrgId, clearAuthSession]
+  )
 
   useEffect(() => {
     let active = true
@@ -89,24 +115,26 @@ function App() {
 
       if (active) setLoadingQueues(true)
       try {
-        const [meData, queueData] = await Promise.all([
-          apiClient.getCurrentUser(),
-          apiClient.getQueues(),
-        ])
+        const meData = await apiClient.getCurrentUser()
+        const orgList = meData.organizations || []
+        const initialOrgId = resolveActiveOrgId(orgList, null)
+        const queueData = initialOrgId
+          ? await apiClient.getQueues(initialOrgId)
+          : []
+
         if (!active) return
         setUser(meData.user)
-        setOrganizations(meData.organizations || [])
+        setOrganizations(orgList)
+        setActiveOrgId(initialOrgId)
         setQueues(queueData)
-        setSelectedQueueId((prev) => {
-          if (prev && queueData.some((q) => q.id === prev)) return prev
-          return queueData.length > 0 ? queueData[0].id : null
-        })
+        setSelectedQueueId(queueData.length > 0 ? queueData[0].id : null)
       } catch (err) {
         if (!active) return
         if (err.status === 401) {
           setStoredToken(null)
           setUser(null)
           setOrganizations([])
+          setActiveOrgId(null)
           setQueues([])
         }
       } finally {
@@ -145,11 +173,34 @@ function App() {
 
   async function handleAuthSuccess(payload) {
     setStoredToken(payload.token)
+    const orgList = payload.organizations || []
+    const initialOrgId = resolveActiveOrgId(orgList, null)
     setUser(payload.user)
-    setOrganizations(payload.organizations || [])
+    setOrganizations(orgList)
+    setActiveOrgId(initialOrgId)
     closeAuth()
     setView('workspace')
-    await loadWorkspace()
+    await loadWorkspace(initialOrgId)
+  }
+
+  async function handleSelectOrganization(orgId) {
+    setActiveOrgId(orgId)
+    setSelectedQueueId(null)
+    await loadWorkspace(orgId)
+  }
+
+  async function handleOrganizationCreated(createdOrg) {
+    setOrganizations((prev) => [...prev, createdOrg])
+    setActiveOrgId(createdOrg.id)
+    setSelectedQueueId(null)
+    await loadWorkspace(createdOrg.id)
+  }
+
+  async function handleOrganizationUpdated(updatedOrg) {
+    setOrganizations((prev) =>
+      prev.map((org) => (org.id === updatedOrg.id ? updatedOrg : org))
+    )
+    await loadWorkspace(updatedOrg.id)
   }
 
   async function handleLogout() {
@@ -182,13 +233,17 @@ function App() {
         <QueueWorkspace
           user={user}
           organizations={organizations}
+          activeOrganization={activeOrganization}
+          onSelectOrganization={handleSelectOrganization}
+          onOrganizationCreated={handleOrganizationCreated}
+          onOrganizationUpdated={handleOrganizationUpdated}
           health={health}
           queues={queues}
           loadingQueues={loadingQueues}
           selectedQueueId={selectedQueueId}
           setSelectedQueueId={setSelectedQueueId}
           loggingOut={loggingOut}
-          onReload={loadWorkspace}
+          onReload={() => loadWorkspace(activeOrgId)}
           onBackToLanding={() => setView('landing')}
           onLogout={handleLogout}
           onUnauthorized={handleUnauthorized}
