@@ -3,6 +3,7 @@
 from django.contrib import admin
 
 from .models import (
+    NotificationEvent,
     Organization,
     Queue,
     QueueToken,
@@ -87,3 +88,17 @@ class TokenHistoryAdmin(admin.ModelAdmin):
     list_display = ('token', 'action', 'from_status', 'to_status', 'created_at')
     list_filter = ('action', 'to_status')
     search_fields = ('token__token_code', 'note')
+
+
+@admin.register(NotificationEvent)
+class NotificationEventAdmin(admin.ModelAdmin):
+    list_display = (
+        'token',
+        'event_type',
+        'channel',
+        'delivery_status',
+        'provider_name',
+        'created_at',
+    )
+    list_filter = ('event_type', 'channel', 'delivery_status')
+    search_fields = ('token__token_code', 'detail_message')

@@ -1,5 +1,8 @@
 """Core models for Wait Ko Bolo NO (WKBN) virtual queue management."""
 
+import secrets
+import uuid
+
 from django.conf import settings
 from django.db import models
 from django.utils.text import slugify
@@ -163,6 +166,7 @@ class Queue(models.Model):
         blank=True,
     )
     name = models.CharField(max_length=120)
+    public_slug = models.SlugField(max_length=160, unique=True, blank=True)
     code_prefix = models.CharField(max_length=8, default='Q')
     description = models.TextField(blank=True)
     status = models.CharField(
@@ -183,6 +187,12 @@ class Queue(models.Model):
 
     def save(self, *args, **kwargs):
         self.code_prefix = (self.code_prefix or 'Q').strip().upper()
+        if not self.public_slug:
+            base = slugify(self.name) or 'queue'
+            candidate = f'{base[:130]}-{secrets.token_hex(3)}'
+            while Queue.objects.filter(public_slug=candidate).exclude(pk=self.pk).exists():
+                candidate = f'{base[:130]}-{secrets.token_hex(3)}'
+            self.public_slug = candidate
         super().save(*args, **kwargs)
 
     def format_token_code(self, number: int) -> str:
@@ -216,6 +226,17 @@ class QueueToken(models.Model):
         null=True,
         blank=True,
     )
+    tracking_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+        db_index=True,
+    )
+    client_request_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+    )
     token_number = models.PositiveIntegerField()
     token_code = models.CharField(max_length=24, db_index=True)
     customer_name = models.CharField(max_length=120)
@@ -238,7 +259,12 @@ class QueueToken(models.Model):
             models.UniqueConstraint(
                 fields=['queue', 'token_number'],
                 name='unique_token_number_per_queue',
-            )
+            ),
+            models.UniqueConstraint(
+                fields=['queue', 'client_request_id'],
+                condition=models.Q(client_request_id__isnull=False),
+                name='unique_client_request_per_queue',
+            ),
         ]
 
     def __str__(self) -> str:
@@ -283,3 +309,61 @@ class TokenHistory(models.Model):
 
     def __str__(self) -> str:
         return f'{self.token.token_code}: {self.action} ({self.from_status} -> {self.to_status})'
+
+
+class NotificationEvent(models.Model):
+    """Audit record of customer notification triggers and delivery capability."""
+
+    class EventType(models.TextChoices):
+        TOKEN_CALLED = 'TOKEN_CALLED', 'Token Called'
+        TOKEN_SKIPPED = 'TOKEN_SKIPPED', 'Token Skipped'
+        TOKEN_RECALLED = 'TOKEN_RECALLED', 'Token Recalled'
+        TOKEN_COMPLETED = 'TOKEN_COMPLETED', 'Token Completed'
+
+    class Channel(models.TextChoices):
+        NONE = 'NONE', 'None Configured'
+        EMAIL = 'EMAIL', 'Email'
+        SMS = 'SMS', 'SMS'
+
+    class DeliveryStatus(models.TextChoices):
+        NOT_CONFIGURED = 'NOT_CONFIGURED', 'Provider Not Configured'
+        SENT = 'SENT', 'Sent'
+        FAILED = 'FAILED', 'Failed'
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='notification_events',
+        null=True,
+        blank=True,
+    )
+    queue = models.ForeignKey(
+        Queue,
+        on_delete=models.CASCADE,
+        related_name='notification_events',
+    )
+    token = models.ForeignKey(
+        QueueToken,
+        on_delete=models.CASCADE,
+        related_name='notification_events',
+    )
+    event_type = models.CharField(max_length=32, choices=EventType.choices)
+    channel = models.CharField(
+        max_length=16,
+        choices=Channel.choices,
+        default=Channel.NONE,
+    )
+    delivery_status = models.CharField(
+        max_length=24,
+        choices=DeliveryStatus.choices,
+        default=DeliveryStatus.NOT_CONFIGURED,
+    )
+    provider_name = models.CharField(max_length=64, default='none')
+    detail_message = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self) -> str:
+        return f'{self.token.token_code} - {self.event_type} ({self.delivery_status})'

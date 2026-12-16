@@ -1,4 +1,6 @@
-"""API views for Wait Ko Bolo NO (WKBN) advanced queue and organization management."""
+"""API views for Wait Ko Bolo NO (WKBN) queue, organization, and public customer APIs."""
+
+from datetime import timedelta
 
 from django.db import connection, transaction
 from django.db.models import F, Q
@@ -11,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import (
+    NotificationEvent,
     Organization,
     Queue,
     QueueToken,
@@ -18,6 +21,7 @@ from .models import (
     StaffMember,
     TokenHistory,
 )
+from .notifications import notification_service
 from .permissions import (
     CanOperateQueue,
     IsCounterOwnerOrMemberReadOnly,
@@ -31,16 +35,115 @@ from .permissions import (
 )
 from .serializers import (
     JoinQueueSerializer,
+    NotificationEventSerializer,
     OrganizationSerializer,
+    PublicDigitalTicketSerializer,
+    PublicQueueDetailSerializer,
     QueueSerializer,
     QueueTokenSerializer,
     ServiceCounterSerializer,
     StaffMemberSerializer,
+    compute_queue_availability,
+    resolve_org_logo_url,
 )
+from .throttles import PublicJoinRateThrottle, PublicTrackRateThrottle
 
 
 def _accessible_org_filter(user) -> Q:
     return Q(owner=user) | Q(staff_members__user=user, staff_members__is_active=True)
+
+
+def _issue_queue_token(queue_lookup: dict, validated_data: dict) -> tuple[QueueToken, bool]:
+    """Atomically issue a sequential token or return existing token for duplicate submissions."""
+    customer_name = validated_data['customer_name']
+    customer_phone = validated_data.get('customer_phone', '')
+    raw_request_id = validated_data.get('client_request_id')
+    client_request_id = raw_request_id.strip() if raw_request_id else None
+    if client_request_id == '':
+        client_request_id = None
+
+    with transaction.atomic():
+        queue = get_object_or_404(
+            Queue.objects.select_related('organization', 'counter').select_for_update(),
+            **queue_lookup,
+        )
+
+        # Idempotent retry check via client_request_id
+        if client_request_id:
+            existing = queue.tokens.filter(
+                client_request_id=client_request_id
+            ).first()
+            if existing is not None:
+                return existing, True
+
+        # Guard rapid accidental double-submit with identical name & phone
+        recent_cutoff = timezone.now() - timedelta(seconds=5)
+        recent_duplicate = (
+            queue.tokens.filter(
+                status=QueueToken.Status.WAITING,
+                customer_name__iexact=customer_name,
+                customer_phone=customer_phone,
+                joined_at__gte=recent_cutoff,
+            )
+            .order_by('-joined_at')
+            .first()
+        )
+        if recent_duplicate is not None:
+            return recent_duplicate, True
+
+        if queue.organization and (
+            not queue.organization.is_active
+            or not queue.organization.accepting_walkins
+        ):
+            raise ValidationError(
+                {
+                    'detail': f'"{queue.organization.name}" is currently not accepting new queue entries.'
+                }
+            )
+        if not queue.is_active:
+            raise ValidationError(
+                {'detail': f'Queue "{queue.name}" is currently inactive.'}
+            )
+        if queue.status != Queue.Status.OPEN:
+            raise ValidationError(
+                {
+                    'detail': f'Queue "{queue.name}" is currently {queue.status.lower()} and not accepting new tokens.'
+                }
+            )
+
+        if queue.max_capacity is not None:
+            waiting_count = queue.tokens.filter(
+                status=QueueToken.Status.WAITING
+            ).count()
+            if waiting_count >= queue.max_capacity:
+                raise ValidationError(
+                    {
+                        'detail': f'Queue "{queue.name}" has reached its maximum capacity of {queue.max_capacity}.'
+                    }
+                )
+
+        token_number = queue.next_token_number
+        token_code = queue.format_token_code(token_number)
+        queue.next_token_number = token_number + 1
+        queue.save(update_fields=['next_token_number', 'updated_at'])
+
+        token = QueueToken.objects.create(
+            queue=queue,
+            client_request_id=client_request_id,
+            token_number=token_number,
+            token_code=token_code,
+            customer_name=customer_name,
+            customer_phone=customer_phone,
+        )
+        TokenHistory.objects.create(
+            token=token,
+            action=TokenHistory.Action.JOINED,
+            from_status='',
+            to_status=QueueToken.Status.WAITING,
+            note=f'Joined queue {queue.name}',
+        )
+
+    return token, False
 
 
 class HealthCheckView(APIView):
@@ -77,7 +180,7 @@ class HealthCheckView(APIView):
                 'service': 'Wait Ko Bolo NO',
                 'short_name': 'WKBN',
                 'tagline': 'Wait Less. Live More.',
-                'version': '0.3.0',
+                'version': '0.4.0',
                 'database': db_status,
                 'active_queues_count': active_queues_count,
                 'waiting_tokens_count': waiting_tokens_count,
@@ -372,77 +475,25 @@ class QueueResumeView(APIView):
 
 
 class JoinQueueView(APIView):
-    """Allow a customer to join an open queue and receive an atomic sequential token."""
+    """Allow a customer or operator to join an open queue by numeric ID."""
 
     permission_classes = [AllowAny]
+    throttle_classes = [PublicJoinRateThrottle]
 
     def post(self, request, pk: int):
         serializer = JoinQueueSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
-        with transaction.atomic():
-            queue = get_object_or_404(
-                Queue.objects.select_related('organization').select_for_update(),
-                pk=pk,
-            )
-            if queue.organization and (
-                not queue.organization.is_active
-                or not queue.organization.accepting_walkins
-            ):
-                return Response(
-                    {
-                        'detail': f'"{queue.organization.name}" is currently not accepting new queue entries.'
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if not queue.is_active:
-                return Response(
-                    {'detail': f'Queue "{queue.name}" is currently inactive.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if queue.status != Queue.Status.OPEN:
-                return Response(
-                    {
-                        'detail': f'Queue "{queue.name}" is currently {queue.status.lower()} and not accepting new tokens.'
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if queue.max_capacity is not None:
-                waiting_count = queue.tokens.filter(
-                    status=QueueToken.Status.WAITING
-                ).count()
-                if waiting_count >= queue.max_capacity:
-                    return Response(
-                        {
-                            'detail': f'Queue "{queue.name}" has reached its maximum capacity of {queue.max_capacity}.'
-                        },
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-
-            token_number = queue.next_token_number
-            token_code = queue.format_token_code(token_number)
-            queue.next_token_number = token_number + 1
-            queue.save(update_fields=['next_token_number', 'updated_at'])
-
-            token = QueueToken.objects.create(
-                queue=queue,
-                token_number=token_number,
-                token_code=token_code,
-                customer_name=serializer.validated_data['customer_name'],
-                customer_phone=serializer.validated_data.get('customer_phone', ''),
-            )
-            TokenHistory.objects.create(
-                token=token,
-                action=TokenHistory.Action.JOINED,
-                from_status='',
-                to_status=QueueToken.Status.WAITING,
-                note=f'Joined queue {queue.name}',
-            )
-
+        token, duplicate_prevented = _issue_queue_token(
+            {'pk': pk},
+            serializer.validated_data,
+        )
         return Response(
             QueueTokenSerializer(token, context={'request': request}).data,
-            status=status.HTTP_201_CREATED,
+            status=(
+                status.HTTP_200_OK
+                if duplicate_prevented
+                else status.HTTP_201_CREATED
+            ),
         )
 
 
@@ -503,6 +554,10 @@ class CallNextTokenView(APIView):
                     to_status=QueueToken.Status.COMPLETED,
                     note='Completed automatically on next call',
                 )
+                notification_service.record_token_event(
+                    current_serving,
+                    NotificationEvent.EventType.TOKEN_COMPLETED,
+                )
 
             next_waiting = (
                 queue.tokens.select_for_update()
@@ -522,7 +577,6 @@ class CallNextTokenView(APIView):
                     status=status.HTTP_200_OK,
                 )
 
-            # Guard against duplicate simultaneous claims
             updated_rows = QueueToken.objects.filter(
                 pk=next_waiting.pk,
                 status=QueueToken.Status.WAITING,
@@ -554,6 +608,10 @@ class CallNextTokenView(APIView):
                     if operating_counter
                     else 'Called to service'
                 ),
+            )
+            notification_service.record_token_event(
+                next_waiting,
+                NotificationEvent.EventType.TOKEN_CALLED,
             )
 
         return Response(
@@ -611,6 +669,10 @@ class SkipTokenView(APIView):
                 from_status=prev_status,
                 to_status=QueueToken.Status.SKIPPED,
                 note='Skipped by operator',
+            )
+            notification_service.record_token_event(
+                locked,
+                NotificationEvent.EventType.TOKEN_SKIPPED,
             )
 
         return Response(
@@ -702,6 +764,10 @@ class RecallTokenView(APIView):
                 to_status=QueueToken.Status.SERVING,
                 note=f'Recalled (call #{locked.called_count})',
             )
+            notification_service.record_token_event(
+                locked,
+                NotificationEvent.EventType.TOKEN_RECALLED,
+            )
 
         return Response(
             {
@@ -750,6 +816,10 @@ class CompleteTokenView(APIView):
                 to_status=QueueToken.Status.COMPLETED,
                 note='Marked completed by operator',
             )
+            notification_service.record_token_event(
+                locked,
+                NotificationEvent.EventType.TOKEN_COMPLETED,
+            )
 
         return Response(
             {
@@ -761,9 +831,10 @@ class CompleteTokenView(APIView):
 
 
 class TokenTrackingView(APIView):
-    """Public live tracking lookup by token ID or token code."""
+    """Live tracking lookup by tracking_token UUID, token ID, or token code."""
 
     permission_classes = [AllowAny]
+    throttle_classes = [PublicTrackRateThrottle]
 
     def get(self, request, identifier: str):
         token = None
@@ -773,6 +844,12 @@ class TokenTrackingView(APIView):
 
         if identifier.isdigit():
             token = base_qs.filter(pk=int(identifier)).first()
+        else:
+            # Try UUID tracking_token first, then token_code
+            try:
+                token = base_qs.filter(tracking_token=identifier.strip()).first()
+            except Exception:
+                token = None
 
         if token is None:
             queryset = base_qs.filter(token_code__iexact=identifier.strip())
@@ -789,4 +866,195 @@ class TokenTrackingView(APIView):
 
         return Response(
             QueueTokenSerializer(token, context={'request': request}).data
+        )
+
+
+# --- STEP 6: Public Customer Queue, Digital Ticket, Tracking & Display Board APIs ---
+
+
+class PublicQueueDetailView(APIView):
+    """Unauthenticated public queue overview looked up by unguessable public_slug."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicTrackRateThrottle]
+
+    def get(self, request, public_slug: str):
+        queue = get_object_or_404(
+            Queue.objects.select_related('organization', 'counter'),
+            public_slug=public_slug,
+        )
+        return Response(
+            PublicQueueDetailSerializer(queue, context={'request': request}).data
+        )
+
+
+class PublicQueueJoinView(APIView):
+    """Unauthenticated customer queue join returning a privacy-safe digital ticket."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicJoinRateThrottle]
+
+    def post(self, request, public_slug: str):
+        serializer = JoinQueueSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token, duplicate_prevented = _issue_queue_token(
+            {'public_slug': public_slug},
+            serializer.validated_data,
+        )
+        payload = PublicDigitalTicketSerializer(
+            token, context={'request': request}
+        ).data
+        payload['duplicate_prevented'] = duplicate_prevented
+        return Response(
+            payload,
+            status=(
+                status.HTTP_200_OK
+                if duplicate_prevented
+                else status.HTTP_201_CREATED
+            ),
+        )
+
+
+class PublicTokenTrackingView(APIView):
+    """Unauthenticated live tracking by unguessable UUIDv4 tracking_token."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicTrackRateThrottle]
+
+    def get(self, request, tracking_token):
+        token = get_object_or_404(
+            QueueToken.objects.select_related(
+                'queue',
+                'queue__organization',
+                'queue__counter',
+                'served_by_counter',
+            ).prefetch_related('history__counter'),
+            tracking_token=tracking_token,
+        )
+        return Response(
+            PublicDigitalTicketSerializer(token, context={'request': request}).data
+        )
+
+
+class PublicDisplayBoardView(APIView):
+    """Privacy-safe public reception display board for an organization."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicTrackRateThrottle]
+
+    def get(self, request, org_slug: str):
+        organization = get_object_or_404(Organization, slug=org_slug)
+        queues_qs = (
+            Queue.objects.select_related('counter', 'organization')
+            .filter(organization=organization, is_active=True)
+            .order_by('created_at', 'id')
+        )
+        queue_slug = request.query_params.get('queue')
+        if queue_slug:
+            queues_qs = queues_qs.filter(public_slug=queue_slug)
+
+        queues_list = list(queues_qs)
+        queue_ids = [q.id for q in queues_list]
+
+        serving_tokens = (
+            QueueToken.objects.select_related('queue', 'served_by_counter', 'queue__counter')
+            .filter(queue_id__in=queue_ids, status=QueueToken.Status.SERVING)
+            .order_by('-served_at', 'token_number')
+        )
+        recently_called = (
+            QueueToken.objects.select_related('queue', 'served_by_counter', 'queue__counter')
+            .filter(
+                queue_id__in=queue_ids,
+                status__in=[
+                    QueueToken.Status.SERVING,
+                    QueueToken.Status.COMPLETED,
+                    QueueToken.Status.SKIPPED,
+                ],
+                served_at__isnull=False,
+            )
+            .order_by('-served_at', '-id')[:8]
+        )
+
+        # Strictly omit customer names, phones, and internal DB IDs on public display boards
+        def _public_display_token(tok: QueueToken) -> dict:
+            counter_obj = tok.served_by_counter or tok.queue.counter
+            return {
+                'token_code': tok.token_code,
+                'queue_name': tok.queue.name,
+                'queue_public_slug': tok.queue.public_slug,
+                'counter_name': counter_obj.name if counter_obj else 'Main Desk',
+                'status': tok.status,
+                'called_at': (tok.recalled_at or tok.served_at).isoformat()
+                if (tok.recalled_at or tok.served_at)
+                else None,
+            }
+
+        queues_summary = [
+            {
+                'public_slug': q.public_slug,
+                'name': q.name,
+                'status': q.status,
+                'availability_status': compute_queue_availability(q),
+                'counter_name': q.counter.name if q.counter else 'All Active Counters',
+                'waiting_count': q.tokens.filter(status=QueueToken.Status.WAITING).count(),
+                'currently_serving': (
+                    q.tokens.filter(status=QueueToken.Status.SERVING)
+                    .order_by('-served_at', '-token_number')
+                    .values_list('token_code', flat=True)
+                    .first()
+                ),
+            }
+            for q in queues_list
+        ]
+
+        return Response(
+            {
+                'business': {
+                    'name': organization.name,
+                    'slug': organization.slug,
+                    'category': organization.category,
+                    'logo_url': resolve_org_logo_url(organization, request=request),
+                    'is_active': organization.is_active,
+                },
+                'server_time': timezone.now().isoformat(),
+                'currently_serving': [_public_display_token(t) for t in serving_tokens],
+                'recently_called': [_public_display_token(t) for t in recently_called],
+                'queues': queues_summary,
+            }
+        )
+
+
+class NotificationStatusView(APIView):
+    """Authenticated view of notification capabilities and recent org notification events."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        events_qs = NotificationEvent.objects.select_related(
+            'token', 'queue', 'organization'
+        ).filter(
+            Q(organization__owner=request.user)
+            | Q(
+                organization__staff_members__user=request.user,
+                organization__staff_members__is_active=True,
+            )
+        )
+        organization_id = request.query_params.get('organization')
+        if organization_id:
+            if not organization_id.isdigit():
+                events_qs = events_qs.none()
+            else:
+                org = get_object_or_404(Organization, pk=int(organization_id))
+                if not user_can_view_organization(request.user, org):
+                    raise PermissionDenied(
+                        'You do not have permission to view notifications for this organization.'
+                    )
+                events_qs = events_qs.filter(organization_id=org.id)
+
+        recent_events = events_qs.distinct()[:20]
+        return Response(
+            {
+                'capabilities': notification_service.get_capabilities(),
+                'recent_events': NotificationEventSerializer(recent_events, many=True).data,
+            }
         )

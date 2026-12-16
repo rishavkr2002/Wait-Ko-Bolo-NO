@@ -1,6 +1,7 @@
 """API tests for Wait Ko Bolo NO (WKBN) authentication, ownership, and queues."""
 
 import tempfile
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from django.contrib.auth import get_user_model
@@ -12,7 +13,13 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
-from .models import Organization, Queue, QueueToken
+from .models import (
+    NotificationEvent,
+    Organization,
+    Queue,
+    QueueToken,
+    ServiceCounter,
+)
 
 User = get_user_model()
 
@@ -1025,3 +1032,251 @@ class SimultaneousCallNextTests(TransactionTestCase):
         ]
         self.assertLessEqual(len(served_codes), 1)
         self.assertEqual(t1.called_count, 1)
+
+
+class LiveCustomerExperienceTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username='step6@wkbn.test',
+            email='step6@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.owner_token, _ = Token.objects.get_or_create(user=self.owner)
+        self.org = Organization.objects.create(
+            owner=self.owner,
+            name='City Care Diagnostics',
+            category='Healthcare',
+        )
+        self.counter = ServiceCounter.objects.create(
+            organization=self.org,
+            name='Counter Alpha',
+            is_active=True,
+        )
+        self.queue = Queue.objects.create(
+            organization=self.org,
+            counter=self.counter,
+            name='Blood Sample Desk',
+            code_prefix='BLD',
+            max_capacity=2,
+            avg_service_minutes=5,
+        )
+
+    def test_public_queue_detail_and_qr_url_correctness(self):
+        # No credentials — completely public
+        self.client.credentials()
+        detail_url = reverse(
+            'public-queue-detail',
+            kwargs={'public_slug': self.queue.public_slug},
+        )
+        res = self.client.get(detail_url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['name'], 'Blood Sample Desk')
+        self.assertEqual(res.data['business_name'], 'City Care Diagnostics')
+        self.assertEqual(res.data['counter_name'], 'Counter Alpha')
+        self.assertEqual(res.data['availability_status'], 'OPEN')
+        self.assertTrue(res.data['is_accepting_tokens'])
+        self.assertEqual(res.data['public_join_path'], f'/q/{self.queue.public_slug}')
+        # No owner email or internal database IDs leaked
+        self.assertNotIn('id', res.data)
+        self.assertNotIn('owner_id', res.data)
+
+        # Authenticated queue serializer honors configurable FRONTEND_PUBLIC_URL
+        with override_settings(FRONTEND_PUBLIC_URL='https://wkbn.example.com'):
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token.key}')
+            auth_q = self.client.get(
+                reverse('queue-detail', kwargs={'pk': self.queue.pk})
+            )
+            self.assertEqual(auth_q.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                auth_q.data['public_join_url'],
+                f'https://wkbn.example.com/q/{self.queue.public_slug}',
+            )
+            self.assertNotIn('/api/', auth_q.data['public_join_url'])
+
+    def test_public_join_duplicate_prevention_capacity_and_paused_closed(self):
+        self.client.credentials()
+        join_url = reverse(
+            'public-queue-join',
+            kwargs={'public_slug': self.queue.public_slug},
+        )
+        req_id = str(uuid.uuid4())
+
+        first = self.client.post(
+            join_url,
+            {
+                'customer_name': 'Ananya',
+                'customer_phone': '+91 98765 00001',
+                'client_request_id': req_id,
+            },
+            format='json',
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(first.data['token_code'], 'BLD-001')
+        self.assertFalse(first.data['duplicate_prevented'])
+        self.assertIn('tracking_token', first.data)
+        self.assertNotIn('id', first.data)
+        self.assertNotIn('customer_phone', first.data)
+
+        # Duplicate submission with same client_request_id returns existing token (200)
+        dup_retry = self.client.post(
+            join_url,
+            {
+                'customer_name': 'Ananya',
+                'customer_phone': '+91 98765 00001',
+                'client_request_id': req_id,
+            },
+            format='json',
+        )
+        self.assertEqual(dup_retry.status_code, status.HTTP_200_OK)
+        self.assertTrue(dup_retry.data['duplicate_prevented'])
+        self.assertEqual(dup_retry.data['token_code'], 'BLD-001')
+        self.assertEqual(self.queue.tokens.count(), 1)
+
+        # Second distinct customer fills max_capacity=2
+        second = self.client.post(
+            join_url,
+            {'customer_name': 'Vikram', 'client_request_id': str(uuid.uuid4())},
+            format='json',
+        )
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.data['token_code'], 'BLD-002')
+
+        # Public detail now shows FULL
+        pub_detail = self.client.get(
+            reverse('public-queue-detail', kwargs={'public_slug': self.queue.public_slug})
+        )
+        self.assertEqual(pub_detail.data['availability_status'], 'FULL')
+        self.assertFalse(pub_detail.data['is_accepting_tokens'])
+
+        # 3rd join rejected
+        third = self.client.post(
+            join_url,
+            {'customer_name': 'Sanya', 'client_request_id': str(uuid.uuid4())},
+            format='json',
+        )
+        self.assertEqual(third.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Paused & Closed queues reject joins
+        self.queue.status = Queue.Status.PAUSED
+        self.queue.max_capacity = 10
+        self.queue.save()
+        self.assertEqual(
+            self.client.post(
+                join_url,
+                {'customer_name': 'Paused Guest', 'client_request_id': str(uuid.uuid4())},
+                format='json',
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.queue.status = Queue.Status.CLOSED
+        self.queue.save()
+        self.assertEqual(
+            self.client.post(
+                join_url,
+                {'customer_name': 'Closed Guest', 'client_request_id': str(uuid.uuid4())},
+                format='json',
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_public_token_tracking_privacy_and_invalid_identifier(self):
+        self.client.credentials()
+        join_res = self.client.post(
+            reverse('public-queue-join', kwargs={'public_slug': self.queue.public_slug}),
+            {
+                'customer_name': 'Riya',
+                'customer_phone': '+91 91111 22222',
+                'client_request_id': str(uuid.uuid4()),
+            },
+            format='json',
+        )
+        tracking_uuid = join_res.data['tracking_token']
+
+        track_res = self.client.get(
+            reverse('public-token-tracking', kwargs={'tracking_token': tracking_uuid})
+        )
+        self.assertEqual(track_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(track_res.data['token_code'], 'BLD-001')
+        self.assertEqual(track_res.data['customer_name'], 'Riya')
+        self.assertEqual(track_res.data['counter_name'], 'Counter Alpha')
+        self.assertNotIn('id', track_res.data)
+        self.assertNotIn('customer_phone', track_res.data)
+        self.assertFalse(track_res.data['notification_capabilities']['delivery_enabled'])
+
+        # Unknown UUID -> 404, non-UUID -> 404
+        self.assertEqual(
+            self.client.get(
+                reverse('public-token-tracking', kwargs={'tracking_token': uuid.uuid4()})
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.get('/api/public/tokens/not-a-uuid/').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_public_display_board_privacy_and_notification_events(self):
+        self.client.credentials()
+        join_url = reverse(
+            'public-queue-join',
+            kwargs={'public_slug': self.queue.public_slug},
+        )
+        t1_res = self.client.post(
+            join_url,
+            {
+                'customer_name': 'Private Customer Name',
+                'customer_phone': '+91 99999 88888',
+                'client_request_id': str(uuid.uuid4()),
+            },
+            format='json',
+        )
+        t1_obj = QueueToken.objects.get(tracking_token=t1_res.data['tracking_token'])
+
+        # Owner performs call-next, skip, recall, complete
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token.key}')
+        self.client.post(reverse('queue-call-next', kwargs={'pk': self.queue.pk}))
+        self.client.post(reverse('token-skip', kwargs={'pk': t1_obj.pk}))
+        self.client.post(reverse('token-recall', kwargs={'pk': t1_obj.pk}))
+
+        # Verify public display board exposes serving token & counter without customer PII
+        self.client.credentials()
+        display_res = self.client.get(
+            reverse('public-display-board', kwargs={'org_slug': self.org.slug})
+        )
+        self.assertEqual(display_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(display_res.data['business']['name'], 'City Care Diagnostics')
+        self.assertEqual(len(display_res.data['currently_serving']), 1)
+        serving_item = display_res.data['currently_serving'][0]
+        self.assertEqual(serving_item['token_code'], 'BLD-001')
+        self.assertEqual(serving_item['counter_name'], 'Counter Alpha')
+        self.assertNotIn('customer_name', serving_item)
+        self.assertNotIn('customer_phone', serving_item)
+        self.assertNotIn('id', serving_item)
+
+        # Complete token and verify NotificationEvents recorded honestly without PII
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token.key}')
+        self.client.post(reverse('token-complete', kwargs={'pk': t1_obj.pk}))
+
+        notif_res = self.client.get(
+            f"{reverse('notification-status')}?organization={self.org.pk}"
+        )
+        self.assertEqual(notif_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(notif_res.data['capabilities']['delivery_enabled'])
+        events = notif_res.data['recent_events']
+        event_types = {e['event_type'] for e in events}
+        self.assertEqual(
+            event_types,
+            {'TOKEN_CALLED', 'TOKEN_SKIPPED', 'TOKEN_RECALLED', 'TOKEN_COMPLETED'},
+        )
+        for ev in events:
+            self.assertEqual(ev['delivery_status'], NotificationEvent.DeliveryStatus.NOT_CONFIGURED)
+            self.assertNotIn('99999', ev['detail_message'])
+            self.assertNotIn('Private Customer', ev['detail_message'])
+
+        # Unauthenticated access to notification audit log is rejected
+        self.client.credentials()
+        self.assertEqual(
+            self.client.get(reverse('notification-status')).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )

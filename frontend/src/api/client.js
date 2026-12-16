@@ -48,19 +48,20 @@ function extractErrorMessage(data, statusCode) {
 
 async function request(path, options = {}) {
   const url = `${API_BASE_URL}${path}`
-  const token = getStoredToken()
+  const { skipAuth = false, headers: extraHeaders = {}, ...fetchOptions } = options
+  const token = skipAuth ? null : getStoredToken()
   const isFormData =
-    typeof FormData !== 'undefined' && options.body instanceof FormData
+    typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-    ...(options.headers || {}),
+    ...extraHeaders,
   }
   if (token && !headers.Authorization) {
     headers.Authorization = `Token ${token}`
   }
 
   const response = await fetch(url, {
-    ...options,
+    ...fetchOptions,
     headers,
   })
 
@@ -195,4 +196,31 @@ export const apiClient = {
     request(`/api/staff/${staffId}/`, {
       method: 'DELETE',
     }),
+  getNotifications: (organizationId = null) =>
+    request(
+      organizationId
+        ? `/api/notifications/?organization=${encodeURIComponent(organizationId)}`
+        : '/api/notifications/'
+    ),
+  getPublicQueue: (publicSlug) =>
+    request(`/api/public/queues/${encodeURIComponent(publicSlug)}/`, {
+      skipAuth: true,
+    }),
+  joinPublicQueue: (publicSlug, payload) =>
+    request(`/api/public/queues/${encodeURIComponent(publicSlug)}/join/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuth: true,
+    }),
+  trackPublicToken: (trackingToken) =>
+    request(`/api/public/tokens/${encodeURIComponent(trackingToken)}/`, {
+      skipAuth: true,
+    }),
+  getPublicDisplayBoard: (orgSlug, queueSlug = null) =>
+    request(
+      queueSlug
+        ? `/api/public/display/${encodeURIComponent(orgSlug)}/?queue=${encodeURIComponent(queueSlug)}`
+        : `/api/public/display/${encodeURIComponent(orgSlug)}/`,
+      { skipAuth: true }
+    ),
 }

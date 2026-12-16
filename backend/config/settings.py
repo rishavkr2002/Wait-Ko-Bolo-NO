@@ -148,6 +148,8 @@ CSRF_TRUSTED_ORIGINS = _split_csv(
 )
 
 
+FRONTEND_PUBLIC_URL = os.environ.get('FRONTEND_PUBLIC_URL', '').rstrip('/')
+
 # Django REST Framework Configuration
 
 REST_FRAMEWORK = {
@@ -158,6 +160,10 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    'DEFAULT_THROTTLE_RATES': {
+        'public_join': os.environ.get('WKBN_THROTTLE_PUBLIC_JOIN', '60/minute'),
+        'public_track': os.environ.get('WKBN_THROTTLE_PUBLIC_TRACK', '240/minute'),
+    },
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
         *(

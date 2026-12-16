@@ -8,7 +8,11 @@ import { Footer } from './components/Footer'
 import { HeroSection } from './components/HeroSection'
 import { HowItWorksSection } from './components/HowItWorksSection'
 import { Navbar } from './components/Navbar'
+import { PublicDisplayBoard } from './components/PublicDisplayBoard'
+import { PublicQueuePage } from './components/PublicQueuePage'
+import { PublicTokenTrackingPage } from './components/PublicTokenTrackingPage'
 import { QueueWorkspace } from './components/QueueWorkspace'
+import { parseAppRoute } from './utils/publicUrl'
 
 function resolveActiveOrgId(orgs, preferredId) {
   if (!orgs || orgs.length === 0) return null
@@ -19,6 +23,10 @@ function resolveActiveOrgId(orgs, preferredId) {
 }
 
 function App() {
+  const [currentPath, setCurrentPath] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  )
+
   const [view, setView] = useState('landing')
   const [authModal, setAuthModal] = useState({
     open: false,
@@ -36,12 +44,23 @@ function App() {
   const [queues, setQueues] = useState([])
   const [counters, setCounters] = useState([])
   const [staffMembers, setStaffMembers] = useState([])
+  const [notifications, setNotifications] = useState(null)
   const [selectedQueueDetail, setSelectedQueueDetail] = useState(null)
 
   const [loadingQueues, setLoadingQueues] = useState(false)
   const [loadingCounters, setLoadingCounters] = useState(false)
   const [loadingStaff, setLoadingStaff] = useState(false)
   const [selectedQueueId, setSelectedQueueId] = useState(null)
+
+  const route = useMemo(() => parseAppRoute(currentPath), [currentPath])
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setCurrentPath(window.location.pathname)
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   const activeOrganization = useMemo(
     () =>
@@ -59,6 +78,7 @@ function App() {
     setQueues([])
     setCounters([])
     setStaffMembers([])
+    setNotifications(null)
     setSelectedQueueDetail(null)
     setSelectedQueueId(null)
     setView('landing')
@@ -90,6 +110,7 @@ function App() {
           setQueues([])
           setCounters([])
           setStaffMembers([])
+          setNotifications(null)
           setSelectedQueueDetail(null)
           return
         }
@@ -111,22 +132,25 @@ function App() {
           setQueues([])
           setCounters([])
           setStaffMembers([])
+          setNotifications(null)
           setSelectedQueueId(null)
           setSelectedQueueDetail(null)
           return
         }
 
-        const [queueData, counterData, staffData] = await Promise.all([
+        const [queueData, counterData, staffData, notifData] = await Promise.all([
           apiClient.getQueues(resolvedOrgId),
           apiClient.getCounters(resolvedOrgId),
           resolvedOrg?.access_role === 'OWNER'
             ? apiClient.getStaff(resolvedOrgId)
             : Promise.resolve([]),
+          apiClient.getNotifications(resolvedOrgId).catch(() => null),
         ])
 
         setQueues(queueData)
         setCounters(counterData)
         setStaffMembers(staffData)
+        setNotifications(notifData)
 
         const candidateQueueId =
           queueIdOverride ??
@@ -157,6 +181,9 @@ function App() {
   )
 
   useEffect(() => {
+    if (route.type !== 'app') {
+      return
+    }
     let active = true
     const hasToken = Boolean(getStoredToken())
 
@@ -185,15 +212,16 @@ function App() {
         const initialOrg =
           orgList.find((org) => org.id === initialOrgId) || null
 
-        const [queueData, counterData, staffData] = initialOrgId
+        const [queueData, counterData, staffData, notifData] = initialOrgId
           ? await Promise.all([
               apiClient.getQueues(initialOrgId),
               apiClient.getCounters(initialOrgId),
               initialOrg?.access_role === 'OWNER'
                 ? apiClient.getStaff(initialOrgId)
                 : Promise.resolve([]),
+              apiClient.getNotifications(initialOrgId).catch(() => null),
             ])
-          : [[], [], []]
+          : [[], [], [], null]
 
         const firstQueueId = queueData[0]?.id || null
         const detail = firstQueueId
@@ -207,6 +235,7 @@ function App() {
         setQueues(queueData)
         setCounters(counterData)
         setStaffMembers(staffData)
+        setNotifications(notifData)
         setSelectedQueueId(firstQueueId)
         setSelectedQueueDetail(detail)
       } catch (err) {
@@ -219,6 +248,7 @@ function App() {
           setQueues([])
           setCounters([])
           setStaffMembers([])
+          setNotifications(null)
           setSelectedQueueDetail(null)
         }
       } finally {
@@ -235,7 +265,17 @@ function App() {
     return () => {
       active = false
     }
-  }, [])
+  }, [route.type])
+
+  if (route.type === 'public-queue') {
+    return <PublicQueuePage publicSlug={route.publicSlug} />
+  }
+  if (route.type === 'public-track') {
+    return <PublicTokenTrackingPage trackingToken={route.trackingToken} />
+  }
+  if (route.type === 'public-display') {
+    return <PublicDisplayBoard orgSlug={route.orgSlug} />
+  }
 
   function openAuth(mode = 'login', notice = '') {
     setAuthModal({ open: true, mode, notice })
@@ -334,6 +374,7 @@ function App() {
           queues={queues}
           counters={counters}
           staffMembers={staffMembers}
+          notifications={notifications}
           selectedQueueDetail={selectedQueueDetail}
           loadingQueues={loadingQueues}
           loadingCounters={loadingCounters}

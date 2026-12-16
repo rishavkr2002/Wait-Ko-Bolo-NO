@@ -1,18 +1,25 @@
+import { useState } from 'react'
+import { navigateToPath } from '../utils/publicUrl'
 import { OrganizationLogo } from './OrganizationLogo'
+import { QrCodeCard } from './QrCodeCard'
 
 export function OrganizationDashboard({
   organization,
   queues,
   counters = [],
+  notifications = null,
   loadingQueues,
   onNavigateTab,
 }) {
+  const [qrQueueId, setQrQueueId] = useState(null)
   const isOwner = organization.access_role === 'OWNER'
   const waitingTotal = queues.reduce(
     (sum, queue) => sum + (queue.waiting_count || 0),
     0
   )
   const activeCounterCount = counters.filter((c) => c.is_active).length
+  const displayPath =
+    organization.public_display_path || `/display/${organization.slug}`
 
   return (
     <div className="org-dashboard-stack">
@@ -63,6 +70,13 @@ export function OrganizationDashboard({
               onClick={() => onNavigateTab('queues')}
             >
               Manage Queues
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-dark btn-sm"
+              onClick={() => navigateToPath(displayPath)}
+            >
+              Display Board
             </button>
             <button
               type="button"
@@ -230,38 +244,85 @@ export function OrganizationDashboard({
         ) : (
           <div className="preview-queue-rows">
             {queues.map((queue) => (
-              <div key={queue.id} className="preview-queue-row">
-                <div>
-                  <div className="preview-q-name">{queue.name}</div>
-                  <div className="preview-q-meta">
-                    Prefix <code>{queue.code_prefix}</code> &middot;{' '}
-                    {queue.counter_name || 'All Active Counters'} &middot; Avg{' '}
-                    {queue.avg_service_minutes}m
+              <div key={queue.id} className="dark-queue-item">
+                <div className="preview-queue-row" style={{ border: 'none', padding: 0, background: 'transparent' }}>
+                  <div>
+                    <div className="preview-q-name">{queue.name}</div>
+                    <div className="preview-q-meta">
+                      Prefix <code>{queue.code_prefix}</code> &middot;{' '}
+                      {queue.counter_name || 'All Active Counters'} &middot; Avg{' '}
+                      {queue.avg_service_minutes}m
+                    </div>
+                  </div>
+                  <div className="preview-q-stats">
+                    <span>
+                      Serving: <strong>{queue.currently_serving || '—'}</strong>
+                    </span>
+                    <span>
+                      Waiting:{' '}
+                      <strong>
+                        {queue.waiting_count}
+                        {queue.max_capacity ? `/${queue.max_capacity}` : ''}
+                      </strong>
+                    </span>
+                    <span>
+                      Est. Wait:{' '}
+                      <strong>~{queue.estimated_wait_minutes}m</strong>
+                    </span>
+                    <span
+                      className={`status-chip ${queue.status.toLowerCase()}`}
+                    >
+                      {queue.status}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-outline-dark btn-sm"
+                      onClick={() =>
+                        setQrQueueId((prev) =>
+                          prev === queue.id ? null : queue.id
+                        )
+                      }
+                    >
+                      {qrQueueId === queue.id ? 'Hide QR' : 'QR Code'}
+                    </button>
                   </div>
                 </div>
-                <div className="preview-q-stats">
-                  <span>
-                    Serving: <strong>{queue.currently_serving || '—'}</strong>
-                  </span>
-                  <span>
-                    Waiting:{' '}
-                    <strong>
-                      {queue.waiting_count}
-                      {queue.max_capacity ? `/${queue.max_capacity}` : ''}
-                    </strong>
-                  </span>
-                  <span>
-                    Est. Wait:{' '}
-                    <strong>~{queue.estimated_wait_minutes}m</strong>
-                  </span>
-                  <span
-                    className={`status-chip ${queue.status.toLowerCase()}`}
-                  >
-                    {queue.status}
-                  </span>
-                </div>
+                {qrQueueId === queue.id && (
+                  <div style={{ marginTop: 14 }}>
+                    <QrCodeCard queue={queue} />
+                  </div>
+                )}
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="dark-card">
+        <div className="dark-card-header">
+          <h3 className="dark-card-title">Customer Notification Architecture</h3>
+          <p className="dark-card-subtitle">
+            {notifications?.capabilities?.status_message ||
+              'Notification delivery is not enabled (no SMS or Email provider configured).'}
+          </p>
+        </div>
+
+        {notifications?.recent_events?.length > 0 ? (
+          <div className="token-history-list" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
+            {notifications.recent_events.slice(0, 6).map((ev) => (
+              <div key={ev.id} className="history-row">
+                <span>
+                  <code>{ev.token_code}</code> &middot;{' '}
+                  <strong>{ev.event_type}</strong> ({ev.delivery_status})
+                </span>
+                <span>{new Date(ev.created_at).toLocaleTimeString()}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="dark-empty-state">
+            Token call, skip, recall, and completion events are recorded here
+            once queue operations occur.
           </div>
         )}
       </section>

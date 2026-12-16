@@ -8,8 +8,13 @@ from .views import (
     CompleteTokenView,
     HealthCheckView,
     JoinQueueView,
+    NotificationStatusView,
     OrganizationDetailView,
     OrganizationListCreateView,
+    PublicDisplayBoardView,
+    PublicQueueDetailView,
+    PublicQueueJoinView,
+    PublicTokenTrackingView,
     QueueDetailView,
     QueueListCreateView,
     QueuePauseView,
@@ -88,5 +93,31 @@ urlpatterns = [
         'tokens/<str:identifier>/',
         TokenTrackingView.as_view(),
         name='token-tracking',
+    ),
+    # Step 6: Public Customer Queue, Ticket, Tracking, Display Board & Notifications
+    path(
+        'public/queues/<slug:public_slug>/',
+        PublicQueueDetailView.as_view(),
+        name='public-queue-detail',
+    ),
+    path(
+        'public/queues/<slug:public_slug>/join/',
+        PublicQueueJoinView.as_view(),
+        name='public-queue-join',
+    ),
+    path(
+        'public/tokens/<uuid:tracking_token>/',
+        PublicTokenTrackingView.as_view(),
+        name='public-token-tracking',
+    ),
+    path(
+        'public/display/<slug:org_slug>/',
+        PublicDisplayBoardView.as_view(),
+        name='public-display-board',
+    ),
+    path(
+        'notifications/',
+        NotificationStatusView.as_view(),
+        name='notification-status',
     ),
 ]

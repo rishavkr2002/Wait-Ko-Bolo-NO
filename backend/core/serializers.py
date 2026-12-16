@@ -4,13 +4,16 @@ import math
 import os
 import re
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
+    NotificationEvent,
     Organization,
     Queue,
     QueueToken,
@@ -19,12 +22,39 @@ from .models import (
     TokenHistory,
     UserProfile,
 )
+from .notifications import notification_service
 
 User = get_user_model()
 
 PHONE_PATTERN = re.compile(r'^[0-9+\-\s()]{7,20}$')
 ALLOWED_LOGO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'}
 MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+
+def build_public_app_url(path: str) -> str:
+    """Build full public frontend URL when FRONTEND_PUBLIC_URL is configured."""
+    base = getattr(settings, 'FRONTEND_PUBLIC_URL', '').strip().rstrip('/')
+    if not base:
+        return path
+    return f'{base}{path}'
+
+
+def compute_queue_availability(queue: Queue) -> str:
+    """Return customer-facing queue availability: OPEN, PAUSED, CLOSED, or FULL."""
+    if queue.organization and (
+        not queue.organization.is_active
+        or not queue.organization.accepting_walkins
+    ):
+        return 'CLOSED'
+    if not queue.is_active or queue.status == Queue.Status.CLOSED:
+        return 'CLOSED'
+    if queue.status == Queue.Status.PAUSED:
+        return 'PAUSED'
+    if queue.max_capacity is not None:
+        waiting_count = queue.tokens.filter(status=QueueToken.Status.WAITING).count()
+        if waiting_count >= queue.max_capacity:
+            return 'FULL'
+    return 'OPEN'
 
 
 def get_effective_active_counters(queue: Queue) -> int:
@@ -72,6 +102,16 @@ def compute_token_tracking(token: QueueToken) -> dict:
     }
 
 
+def resolve_org_logo_url(organization: Organization | None, request=None) -> str:
+    """Resolve an organization's display logo URL safely."""
+    if not organization:
+        return ''
+    if organization.logo_file:
+        url = organization.logo_file.url
+        return request.build_absolute_uri(url) if request else url
+    return organization.logo or ''
+
+
 class OrganizationSerializer(serializers.ModelSerializer):
     """Serializer for business/service organizations and onboarding profiles."""
 
@@ -82,6 +122,8 @@ class OrganizationSerializer(serializers.ModelSerializer):
     logo_display_url = serializers.SerializerMethodField()
     access_role = serializers.SerializerMethodField()
     assigned_counter_ids = serializers.SerializerMethodField()
+    public_display_path = serializers.SerializerMethodField()
+    public_display_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
@@ -92,6 +134,8 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'assigned_counter_ids',
             'name',
             'slug',
+            'public_display_path',
+            'public_display_url',
             'category',
             'description',
             'email',
@@ -115,6 +159,8 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'access_role',
             'assigned_counter_ids',
             'slug',
+            'public_display_path',
+            'public_display_url',
             'logo_display_url',
             'queue_count',
             'waiting_count',
@@ -204,11 +250,13 @@ class OrganizationSerializer(serializers.ModelSerializer):
         return list(staff.counters.values_list('id', flat=True))
 
     def get_logo_display_url(self, obj: Organization) -> str:
-        if obj.logo_file:
-            url = obj.logo_file.url
-            request = self.context.get('request')
-            return request.build_absolute_uri(url) if request else url
-        return obj.logo or ''
+        return resolve_org_logo_url(obj, request=self.context.get('request'))
+
+    def get_public_display_path(self, obj: Organization) -> str:
+        return f'/display/{obj.slug}'
+
+    def get_public_display_url(self, obj: Organization) -> str:
+        return build_public_app_url(self.get_public_display_path(obj))
 
     def get_queue_count(self, obj: Organization) -> int:
         return obj.queues.count()
@@ -484,11 +532,13 @@ class TokenHistorySerializer(serializers.ModelSerializer):
 
 
 class QueueTokenSerializer(serializers.ModelSerializer):
-    """Serializer for queue tokens including live tracking metrics and history."""
+    """Serializer for authenticated queue tokens including tracking metrics and history."""
 
     queue_name = serializers.CharField(source='queue.name', read_only=True)
     organization_name = serializers.SerializerMethodField()
     served_by_counter_name = serializers.SerializerMethodField()
+    tracking_path = serializers.SerializerMethodField()
+    tracking_url = serializers.SerializerMethodField()
     tracking = serializers.SerializerMethodField()
     history = TokenHistorySerializer(many=True, read_only=True)
 
@@ -496,6 +546,9 @@ class QueueTokenSerializer(serializers.ModelSerializer):
         model = QueueToken
         fields = [
             'id',
+            'tracking_token',
+            'tracking_path',
+            'tracking_url',
             'queue',
             'queue_name',
             'organization_name',
@@ -517,6 +570,9 @@ class QueueTokenSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id',
+            'tracking_token',
+            'tracking_path',
+            'tracking_url',
             'queue',
             'served_by_counter',
             'token_number',
@@ -534,7 +590,6 @@ class QueueTokenSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        # Never expose customer phone numbers on unauthenticated/public endpoints
         if not user or not user.is_authenticated:
             data.pop('customer_phone', None)
         return data
@@ -547,15 +602,205 @@ class QueueTokenSerializer(serializers.ModelSerializer):
     def get_served_by_counter_name(self, obj: QueueToken) -> str | None:
         return obj.served_by_counter.name if obj.served_by_counter else None
 
+    def get_tracking_path(self, obj: QueueToken) -> str:
+        return f'/track/{obj.tracking_token}'
+
+    def get_tracking_url(self, obj: QueueToken) -> str:
+        return build_public_app_url(self.get_tracking_path(obj))
+
     def get_tracking(self, obj: QueueToken) -> dict:
         return compute_token_tracking(obj)
 
 
+class PublicDigitalTicketSerializer(serializers.ModelSerializer):
+    """Privacy-safe digital ticket & live tracking serializer for public customers."""
+
+    queue_name = serializers.CharField(source='queue.name', read_only=True)
+    queue_public_slug = serializers.CharField(source='queue.public_slug', read_only=True)
+    business_name = serializers.SerializerMethodField()
+    business_logo_url = serializers.SerializerMethodField()
+    counter_name = serializers.SerializerMethodField()
+    tracking_path = serializers.SerializerMethodField()
+    tracking_url = serializers.SerializerMethodField()
+    last_updated = serializers.SerializerMethodField()
+    tracking = serializers.SerializerMethodField()
+    history = TokenHistorySerializer(many=True, read_only=True)
+    notification_capabilities = serializers.SerializerMethodField()
+
+    class Meta:
+        model = QueueToken
+        fields = [
+            'tracking_token',
+            'tracking_path',
+            'tracking_url',
+            'token_code',
+            'token_number',
+            'customer_name',
+            'status',
+            'called_count',
+            'queue_name',
+            'queue_public_slug',
+            'business_name',
+            'business_logo_url',
+            'counter_name',
+            'joined_at',
+            'served_at',
+            'skipped_at',
+            'recalled_at',
+            'completed_at',
+            'last_updated',
+            'tracking',
+            'history',
+            'notification_capabilities',
+        ]
+
+    def get_business_name(self, obj: QueueToken) -> str:
+        return obj.queue.organization.name if obj.queue.organization else 'WKBN'
+
+    def get_business_logo_url(self, obj: QueueToken) -> str:
+        return resolve_org_logo_url(
+            obj.queue.organization,
+            request=self.context.get('request'),
+        )
+
+    def get_counter_name(self, obj: QueueToken) -> str | None:
+        if obj.served_by_counter:
+            return obj.served_by_counter.name
+        if obj.queue.counter:
+            return obj.queue.counter.name
+        return None
+
+    def get_tracking_path(self, obj: QueueToken) -> str:
+        return f'/track/{obj.tracking_token}'
+
+    def get_tracking_url(self, obj: QueueToken) -> str:
+        return build_public_app_url(self.get_tracking_path(obj))
+
+    def get_last_updated(self, obj: QueueToken) -> str:
+        return timezone.now().isoformat()
+
+    def get_tracking(self, obj: QueueToken) -> dict:
+        return compute_token_tracking(obj)
+
+    def get_notification_capabilities(self, obj: QueueToken) -> dict:
+        return notification_service.get_capabilities()
+
+
+class PublicQueueDetailSerializer(serializers.ModelSerializer):
+    """Privacy-safe public queue overview for customer joining pages."""
+
+    business_name = serializers.SerializerMethodField()
+    business_logo_url = serializers.SerializerMethodField()
+    business_category = serializers.SerializerMethodField()
+    organization_slug = serializers.SerializerMethodField()
+    counter_name = serializers.SerializerMethodField()
+    availability_status = serializers.SerializerMethodField()
+    is_accepting_tokens = serializers.SerializerMethodField()
+    waiting_count = serializers.SerializerMethodField()
+    serving_count = serializers.SerializerMethodField()
+    currently_serving = serializers.SerializerMethodField()
+    active_counters_count = serializers.SerializerMethodField()
+    estimated_wait_minutes = serializers.SerializerMethodField()
+    is_estimate_approximate = serializers.SerializerMethodField()
+    public_join_path = serializers.SerializerMethodField()
+    last_updated = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Queue
+        fields = [
+            'public_slug',
+            'public_join_path',
+            'name',
+            'code_prefix',
+            'description',
+            'status',
+            'availability_status',
+            'is_accepting_tokens',
+            'business_name',
+            'business_logo_url',
+            'business_category',
+            'organization_slug',
+            'counter_name',
+            'max_capacity',
+            'waiting_count',
+            'serving_count',
+            'currently_serving',
+            'active_counters_count',
+            'avg_service_minutes',
+            'estimated_wait_minutes',
+            'is_estimate_approximate',
+            'last_updated',
+        ]
+
+    def get_business_name(self, obj: Queue) -> str:
+        return obj.organization.name if obj.organization else 'WKBN'
+
+    def get_business_logo_url(self, obj: Queue) -> str:
+        return resolve_org_logo_url(
+            obj.organization,
+            request=self.context.get('request'),
+        )
+
+    def get_business_category(self, obj: Queue) -> str:
+        return obj.organization.category if obj.organization else 'General Service'
+
+    def get_organization_slug(self, obj: Queue) -> str:
+        return obj.organization.slug if obj.organization else ''
+
+    def get_counter_name(self, obj: Queue) -> str | None:
+        return obj.counter.name if obj.counter else None
+
+    def get_availability_status(self, obj: Queue) -> str:
+        return compute_queue_availability(obj)
+
+    def get_is_accepting_tokens(self, obj: Queue) -> bool:
+        return self.get_availability_status(obj) == 'OPEN'
+
+    def get_waiting_count(self, obj: Queue) -> int:
+        return obj.tokens.filter(status=QueueToken.Status.WAITING).count()
+
+    def get_serving_count(self, obj: Queue) -> int:
+        return obj.tokens.filter(status=QueueToken.Status.SERVING).count()
+
+    def get_currently_serving(self, obj: Queue) -> str | None:
+        serving = (
+            obj.tokens.filter(status=QueueToken.Status.SERVING)
+            .order_by('-served_at', '-token_number')
+            .first()
+        )
+        return serving.token_code if serving else None
+
+    def get_active_counters_count(self, obj: Queue) -> int:
+        return get_effective_active_counters(obj)
+
+    def get_estimated_wait_minutes(self, obj: Queue) -> int:
+        waiting = self.get_waiting_count(obj)
+        serving = self.get_serving_count(obj)
+        total_ahead = waiting + serving
+        if total_ahead == 0:
+            return 0
+        active_counters = get_effective_active_counters(obj)
+        return math.ceil((total_ahead * obj.avg_service_minutes) / active_counters)
+
+    def get_is_estimate_approximate(self, obj: Queue) -> bool:
+        return True
+
+    def get_public_join_path(self, obj: Queue) -> str:
+        return f'/q/{obj.public_slug}'
+
+    def get_last_updated(self, obj: Queue) -> str:
+        return timezone.now().isoformat()
+
+
 class QueueSerializer(serializers.ModelSerializer):
-    """Serializer for virtual queues with configuration and live summary counts."""
+    """Serializer for virtual queues with configuration, public URLs, and counts."""
 
     organization_name = serializers.SerializerMethodField()
     counter_name = serializers.SerializerMethodField()
+    availability_status = serializers.SerializerMethodField()
+    public_join_path = serializers.SerializerMethodField()
+    public_join_url = serializers.SerializerMethodField()
+    public_display_path = serializers.SerializerMethodField()
     waiting_count = serializers.SerializerMethodField()
     serving_count = serializers.SerializerMethodField()
     skipped_count = serializers.SerializerMethodField()
@@ -574,9 +819,14 @@ class QueueSerializer(serializers.ModelSerializer):
             'counter',
             'counter_name',
             'name',
+            'public_slug',
+            'public_join_path',
+            'public_join_url',
+            'public_display_path',
             'code_prefix',
             'description',
             'status',
+            'availability_status',
             'is_active',
             'max_capacity',
             'avg_service_minutes',
@@ -595,6 +845,11 @@ class QueueSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id',
+            'public_slug',
+            'public_join_path',
+            'public_join_url',
+            'public_display_path',
+            'availability_status',
             'current_token_number',
             'next_token_number',
             'created_at',
@@ -647,6 +902,20 @@ class QueueSerializer(serializers.ModelSerializer):
     def get_counter_name(self, obj: Queue) -> str | None:
         return obj.counter.name if obj.counter else None
 
+    def get_availability_status(self, obj: Queue) -> str:
+        return compute_queue_availability(obj)
+
+    def get_public_join_path(self, obj: Queue) -> str:
+        return f'/q/{obj.public_slug}'
+
+    def get_public_join_url(self, obj: Queue) -> str:
+        return build_public_app_url(self.get_public_join_path(obj))
+
+    def get_public_display_path(self, obj: Queue) -> str:
+        if obj.organization:
+            return f'/display/{obj.organization.slug}'
+        return ''
+
     def get_waiting_count(self, obj: Queue) -> int:
         return obj.tokens.filter(status=QueueToken.Status.WAITING).count()
 
@@ -694,8 +963,38 @@ class JoinQueueSerializer(serializers.Serializer):
         default='',
         trim_whitespace=True,
     )
+    client_request_id = serializers.CharField(
+        max_length=64,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default=None,
+        trim_whitespace=True,
+    )
 
     def validate_customer_name(self, value: str) -> str:
-        if not value.strip():
+        cleaned = value.strip()
+        if not cleaned:
             raise serializers.ValidationError('Customer name cannot be empty.')
-        return value.strip()
+        return cleaned
+
+
+class NotificationEventSerializer(serializers.ModelSerializer):
+    """Serializer for recorded customer notification events (PII-free)."""
+
+    token_code = serializers.CharField(source='token.token_code', read_only=True)
+    queue_name = serializers.CharField(source='queue.name', read_only=True)
+
+    class Meta:
+        model = NotificationEvent
+        fields = [
+            'id',
+            'token_code',
+            'queue_name',
+            'event_type',
+            'channel',
+            'delivery_status',
+            'provider_name',
+            'detail_message',
+            'created_at',
+        ]

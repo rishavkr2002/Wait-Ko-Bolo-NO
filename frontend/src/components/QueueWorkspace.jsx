@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { apiClient } from '../api/client'
+import { navigateToPath } from '../utils/publicUrl'
 import { BrandLogo } from './BrandLogo'
 import { BusinessOnboarding } from './BusinessOnboarding'
 import { CounterManagement } from './CounterManagement'
@@ -7,6 +8,7 @@ import { OrganizationDashboard } from './OrganizationDashboard'
 import { OrganizationLogo } from './OrganizationLogo'
 import { OrganizationProfileForm } from './OrganizationProfileForm'
 import { OrganizationSettings } from './OrganizationSettings'
+import { QrCodeCard } from './QrCodeCard'
 import { StaffManagement } from './StaffManagement'
 
 export function QueueWorkspace({
@@ -20,6 +22,7 @@ export function QueueWorkspace({
   queues,
   counters,
   staffMembers,
+  notifications,
   selectedQueueDetail,
   loadingQueues,
   loadingCounters,
@@ -58,6 +61,7 @@ export function QueueWorkspace({
   const [savingQueueId, setSavingQueueId] = useState(null)
 
   const [operatingTokenId, setOperatingTokenId] = useState(null)
+  const [expandedQrQueueId, setExpandedQrQueueId] = useState(null)
 
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
@@ -569,6 +573,20 @@ export function QueueWorkspace({
               <button
                 type="button"
                 className="btn btn-outline-dark"
+                onClick={() =>
+                  navigateToPath(
+                    activeOrganization.public_display_path ||
+                      `/display/${activeOrganization.slug}`
+                  )
+                }
+              >
+                Display Board
+              </button>
+            )}
+            {activeOrganization && (
+              <button
+                type="button"
+                className="btn btn-outline-dark"
                 onClick={() => onReload(selectedQueueId)}
               >
                 Refresh Data
@@ -633,6 +651,7 @@ export function QueueWorkspace({
             organization={activeOrganization}
             queues={queues}
             counters={counters}
+            notifications={notifications}
             loadingQueues={loadingQueues}
             onNavigateTab={handleTabChange}
           />
@@ -993,6 +1012,19 @@ export function QueueWorkspace({
                             >
                               Call Next Token
                             </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline-dark btn-sm"
+                              onClick={() =>
+                                setExpandedQrQueueId((prev) =>
+                                  prev === queue.id ? null : queue.id
+                                )
+                              }
+                            >
+                              {expandedQrQueueId === queue.id
+                                ? 'Hide QR'
+                                : 'QR & Link'}
+                            </button>
                             {canManageQueues && (
                               <>
                                 <button
@@ -1022,6 +1054,12 @@ export function QueueWorkspace({
                                 </button>
                               </>
                             )}
+                          </div>
+                        )}
+
+                        {expandedQrQueueId === queue.id && (
+                          <div style={{ marginTop: 14 }}>
+                            <QrCodeCard queue={queue} />
                           </div>
                         )}
                       </article>
@@ -1275,6 +1313,20 @@ export function QueueWorkspace({
                         {activeToken.tracking?.estimate_note ||
                           'Estimated wait time is approximate.'}
                       </p>
+
+                      {activeToken.tracking_path && (
+                        <div style={{ marginTop: 10 }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline-dark btn-sm"
+                            onClick={() =>
+                              navigateToPath(activeToken.tracking_path)
+                            }
+                          >
+                            Open Customer Tracking Page
+                          </button>
+                        </div>
+                      )}
 
                       {activeToken.history?.length > 0 && (
                         <div className="token-history-list">
