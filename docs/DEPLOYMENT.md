@@ -66,9 +66,11 @@ Never commit `.env`, `.env.local`, real secrets, or API keys.
 | --- | --- | --- |
 | `DJANGO_SECRET_KEY` | Cryptographic signing key | Required, unique, >= 32 random chars (never dev fallback) |
 | `DJANGO_DEBUG` | Debug mode | Must be `False` |
-| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames | Set exact domain(s), e.g. `api.wkbn.example.com` |
-| `DB_ENGINE` | `sqlite3` or `postgresql` | `postgresql` recommended in production |
-| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | PostgreSQL credentials | Strong password, private network access |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames | Set exact domain(s), e.g. Render domain (automatically includes `RENDER_EXTERNAL_HOSTNAME` when `RENDER=True`) |
+| `DATABASE_URL` | Managed PostgreSQL URL (`postgres://...`) | Preferred on Render (`sslmode=require` supported automatically) |
+| `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Alternative manual PostgreSQL settings | Used if `DATABASE_URL` is unset |
+| `WKBN_MEDIA_STORAGE` | `local` (dev) or `s3` (cloud) | Set `s3` in production so logos persist outside ephemeral containers |
+| `AWS_STORAGE_BUCKET_NAME`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_S3_REGION_NAME`, `AWS_S3_ENDPOINT_URL`, `AWS_S3_CUSTOM_DOMAIN` | S3-compatible object storage (AWS S3 / Cloudflare R2 / Spaces) | Required when `WKBN_MEDIA_STORAGE=s3` |
 | `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE` | HTTPS enforcement | Default `True` automatically when `DJANGO_DEBUG=False` |
 | `DJANGO_SECURE_HSTS_SECONDS`, `DJANGO_SECURE_HSTS_PRELOAD` | HSTS header | `31536000` default in prod (`PRELOAD` opt-in after verifying HTTPS) |
 | `DJANGO_USE_PROXY_HEADERS`, `DRF_NUM_PROXIES` | Proxy SSL + client IP extraction | `True` and proxy hop count (e.g. `1`) behind Nginx/ALB |
@@ -80,7 +82,8 @@ Never commit `.env`, `.env.local`, real secrets, or API keys.
 | `WKBN_SMS_*`, `WKBN_TWILIO_*` | Twilio / JSON webhook SMS credentials | Server-side only; never exposed to browser |
 
 ### Frontend (`frontend/.env.local` — see `frontend/.env.example`)
-- `VITE_API_BASE_URL`: Full `https://` backend origin when frontend and backend live on separate domains (leave empty in local Vite proxy dev). Never put secrets in `VITE_*` variables.
+- `VITE_API_BASE_URL`: Full `https://` backend origin when deployed on Vercel (leave empty in local Vite proxy dev). Never put secrets in `VITE_*` variables.
+- `VITE_PUBLIC_APP_URL`: Optional canonical frontend origin for QR code URLs (defaults to `window.location.origin`).
 
 ---
 
@@ -183,7 +186,32 @@ DRF rate limits configured (customizable via `WKBN_THROTTLE_*` env vars):
 
 ---
 
-## 13. Pre-Deployment Checklist
+## 13. Cloud Hosting Deployment & Rollback Procedure
+
+### Recommended Target Architecture
+- **Frontend:** Vercel (`frontend/` root directory, Vite build via [frontend/vercel.json](file:///Users/rishavkuma/Documents/STUDENTMANAGEMENT/Wait%20Ko%20Bolo%20NO/frontend/vercel.json) with SPA fallback rewrite for `/q/*`, `/track/*`, `/display/*`)
+- **Backend API & Worker:** Render Web Service (`gunicorn config.wsgi:application`) + Render Background Worker (`python manage.py process_notifications`) defined in [render.yaml](file:///Users/rishavkuma/Documents/STUDENTMANAGEMENT/Wait%20Ko%20Bolo%20NO/render.yaml) and [backend/build.sh](file:///Users/rishavkuma/Documents/STUDENTMANAGEMENT/Wait%20Ko%20Bolo%20NO/backend/build.sh) *(Note: Render background workers require a paid Starter+ plan)*
+- **Database:** Render Managed PostgreSQL (`DATABASE_URL`)
+- **Persistent Media Storage:** S3-compatible bucket (AWS S3 or Cloudflare R2) with `WKBN_MEDIA_STORAGE=s3`
+
+### Deployment Order
+1. Provision Managed PostgreSQL database and obtain `DATABASE_URL`.
+2. Provision S3-compatible object storage bucket (configure public-read/CDN policy or `AWS_S3_CUSTOM_DOMAIN`, plus CORS `GET`/`HEAD` if needed).
+3. Deploy Render Web Service (`wkbn-api`) running `./build.sh` (installs requirements, runs `collectstatic --noinput` + `migrate --noinput`) and verify `GET /api/health/` returns `200 OK` with `"database": "ok"`.
+4. Deploy Render Background Worker (`wkbn-worker`) with the exact same `DATABASE_URL` and SMTP/SMS env vars when external notification delivery is enabled.
+5. Deploy Frontend on Vercel (`rootDirectory: frontend`, set `VITE_API_BASE_URL` to the live Render `https://` URL).
+6. Update `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `FRONTEND_PUBLIC_URL`, and `DJANGO_ALLOWED_HOSTS` on Render with the exact live Vercel + Render domains.
+
+### Rollback Procedure
+- **Frontend (Vercel):** Re-promote the previous verified deployment from Vercel Dashboard -> Deployments -> Instant Rollback.
+- **Backend (Render):** Trigger manual redeploy of the prior working Git commit; if a schema migration must be rolled back, inspect `python manage.py showmigrations` and reverse only after verifying a database snapshot backup exists.
+
+### Live Deployment Status
+- Cloud provisioning on Render / Vercel / S3 is **pending user cloud account login and paid-plan approval** (no live URLs have been provisioned or claimed yet).
+
+---
+
+## 14. Pre-Deployment Checklist
 
 1. [ ] `DJANGO_DEBUG=False` and strong `DJANGO_SECRET_KEY` (>= 32 chars) configured.
 2. [ ] `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `FRONTEND_PUBLIC_URL` set to exact HTTPS domains.
@@ -197,7 +225,7 @@ DRF rate limits configured (customizable via `WKBN_THROTTLE_*` env vars):
 
 ---
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 - **`ImproperlyConfigured: DJANGO_SECRET_KEY...`**: Set a >= 32 char random `DJANGO_SECRET_KEY` whenever `DJANGO_DEBUG=False`.
 - **`429 Too Many Requests` behind Nginx for all users**: Set `DRF_NUM_PROXIES=1` and ensure proxy sets `X-Forwarded-For` and `X-Forwarded-Proto: https`.

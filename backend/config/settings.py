@@ -4,6 +4,7 @@ Django settings for Wait Ko Bolo NO (WKBN) backend.
 
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
@@ -43,10 +44,15 @@ elif not DEBUG and (SECRET_KEY == DEV_FALLBACK_SECRET or len(SECRET_KEY) < 32):
         'DJANGO_SECRET_KEY cannot use the development fallback or be shorter than 32 chars in production.'
     )
 
+IS_RENDER = os.environ.get('RENDER', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
 ALLOWED_HOSTS = _split_csv(
     os.environ.get('DJANGO_ALLOWED_HOSTS', ''),
     ['localhost', '127.0.0.1'] if DEBUG else [],
 )
+_RENDER_HOSTNAME = os.environ.get('RENDER_EXTERNAL_HOSTNAME', '').strip()
+if _RENDER_HOSTNAME and _RENDER_HOSTNAME not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_RENDER_HOSTNAME)
 
 
 # Application definition
@@ -66,6 +72,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -95,30 +102,63 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 
-# Database configuration (SQLite default for development; PostgreSQL env option for production)
-DB_ENGINE = os.environ.get('DB_ENGINE', 'sqlite3').strip().lower()
-if DB_ENGINE in ('postgresql', 'postgres'):
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.environ.get('DB_NAME', 'wkbn'),
-            'USER': os.environ.get('DB_USER', 'wkbn'),
-            'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-            'HOST': os.environ.get('DB_HOST', 'localhost'),
-            'PORT': os.environ.get('DB_PORT', '5432'),
-            'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '60') or '60'),
+# Database configuration (DATABASE_URL -> DB_ENGINE=postgresql -> SQLite dev fallback)
+_DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
+if _DATABASE_URL:
+    _parsed_db = urlparse(_DATABASE_URL)
+    _scheme = _parsed_db.scheme.lower()
+    if _scheme in ('postgres', 'postgresql'):
+        _db_query = parse_qs(_parsed_db.query)
+        _sslmode = (_db_query.get('sslmode') or [''])[0]
+        _pg_options = {'sslmode': _sslmode} if _sslmode else {}
+        DATABASES = {
+            'default': {
+                'ENGINE': 'django.db.backends.postgresql',
+                'NAME': unquote(_parsed_db.path.lstrip('/')),
+                'USER': unquote(_parsed_db.username or ''),
+                'PASSWORD': unquote(_parsed_db.password or ''),
+                'HOST': _parsed_db.hostname or 'localhost',
+                'PORT': str(_parsed_db.port or 5432),
+                'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '60') or '60'),
+                'CONN_HEALTH_CHECKS': True,
+                **({'OPTIONS': _pg_options} if _pg_options else {}),
+            }
         }
-    }
+    elif _scheme == 'sqlite':
+        DATABASES = {
+            'default': {
+                'ENGINE': 'django.db.backends.sqlite3',
+                'NAME': unquote(_parsed_db.path) or (BASE_DIR / 'db.sqlite3'),
+                'OPTIONS': {'timeout': 20},
+            }
+        }
+    else:
+        raise ImproperlyConfigured(f'Unsupported DATABASE_URL scheme: {_scheme}')
 else:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': Path(os.environ.get('SQLITE_DB_PATH', BASE_DIR / 'db.sqlite3')),
-            'OPTIONS': {
-                'timeout': 20,
-            },
+    DB_ENGINE = os.environ.get('DB_ENGINE', 'sqlite3').strip().lower()
+    if DB_ENGINE in ('postgresql', 'postgres'):
+        DATABASES = {
+            'default': {
+                'ENGINE': 'django.db.backends.postgresql',
+                'NAME': os.environ.get('DB_NAME', 'wkbn'),
+                'USER': os.environ.get('DB_USER', 'wkbn'),
+                'PASSWORD': os.environ.get('DB_PASSWORD', ''),
+                'HOST': os.environ.get('DB_HOST', 'localhost'),
+                'PORT': os.environ.get('DB_PORT', '5432'),
+                'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '60') or '60'),
+                'CONN_HEALTH_CHECKS': True,
+            }
         }
-    }
+    else:
+        DATABASES = {
+            'default': {
+                'ENGINE': 'django.db.backends.sqlite3',
+                'NAME': Path(os.environ.get('SQLITE_DB_PATH', BASE_DIR / 'db.sqlite3')),
+                'OPTIONS': {
+                    'timeout': 20,
+                },
+            }
+        }
 
 
 # Password validation
@@ -156,6 +196,40 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = Path(os.environ.get('DJANGO_MEDIA_ROOT', BASE_DIR / 'media'))
 WKBN_SERVE_MEDIA_DIRECTLY = _env_bool('WKBN_SERVE_MEDIA_DIRECTLY', default=DEBUG)
 
+# Persistent cloud object storage (S3 / Cloudflare R2 / Spaces) vs local dev filesystem
+WKBN_MEDIA_STORAGE = os.environ.get('WKBN_MEDIA_STORAGE', 'local').strip().lower()
+AWS_STORAGE_BUCKET_NAME = os.environ.get('AWS_STORAGE_BUCKET_NAME', '').strip()
+AWS_ACCESS_KEY_ID = os.environ.get('AWS_ACCESS_KEY_ID', '').strip()
+AWS_SECRET_ACCESS_KEY = os.environ.get('AWS_SECRET_ACCESS_KEY', '').strip()
+AWS_S3_REGION_NAME = os.environ.get('AWS_S3_REGION_NAME', '').strip() or None
+AWS_S3_ENDPOINT_URL = os.environ.get('AWS_S3_ENDPOINT_URL', '').strip() or None
+AWS_S3_CUSTOM_DOMAIN = os.environ.get('AWS_S3_CUSTOM_DOMAIN', '').strip() or None
+AWS_QUERYSTRING_AUTH = _env_bool('AWS_QUERYSTRING_AUTH', default=False)
+AWS_DEFAULT_ACL = None
+AWS_S3_FILE_OVERWRITE = False
+AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
+
+_USE_S3_STORAGE = WKBN_MEDIA_STORAGE == 's3' or (
+    WKBN_MEDIA_STORAGE == 'auto' and bool(AWS_STORAGE_BUCKET_NAME)
+)
+if _USE_S3_STORAGE:
+    if not AWS_STORAGE_BUCKET_NAME:
+        raise ImproperlyConfigured(
+            'AWS_STORAGE_BUCKET_NAME must be configured when WKBN_MEDIA_STORAGE=s3.'
+        )
+    DEFAULT_FILE_STORAGE_BACKEND = 'storages.backends.s3.S3Storage'
+else:
+    DEFAULT_FILE_STORAGE_BACKEND = 'django.core.files.storage.FileSystemStorage'
+
+STORAGES = {
+    'default': {
+        'BACKEND': DEFAULT_FILE_STORAGE_BACKEND,
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
+
 FILE_UPLOAD_MAX_MEMORY_SIZE = 3 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
@@ -173,6 +247,7 @@ SESSION_COOKIE_SECURE = _env_bool('DJANGO_SESSION_COOKIE_SECURE', default=not DE
 CSRF_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_SECURE = _env_bool('DJANGO_CSRF_COOKIE_SECURE', default=not DEBUG)
 SECURE_SSL_REDIRECT = _env_bool('DJANGO_SECURE_SSL_REDIRECT', default=not DEBUG)
+SECURE_REDIRECT_EXEMPT = [r'^api/health/?$']
 SECURE_HSTS_SECONDS = int(
     os.environ.get('DJANGO_SECURE_HSTS_SECONDS', '31536000' if not DEBUG else '0') or '0'
 )
@@ -181,7 +256,7 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool(
 )
 SECURE_HSTS_PRELOAD = _env_bool('DJANGO_SECURE_HSTS_PRELOAD', default=False)
 
-if _env_bool('DJANGO_USE_PROXY_HEADERS', default=False):
+if _env_bool('DJANGO_USE_PROXY_HEADERS', default=IS_RENDER):
     USE_X_FORWARDED_HOST = True
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
@@ -232,7 +307,7 @@ WKBN_TWILIO_AUTH_TOKEN = os.environ.get('WKBN_TWILIO_AUTH_TOKEN', '').strip()
 
 # Django REST Framework Configuration
 
-_NUM_PROXIES = os.environ.get('DRF_NUM_PROXIES', '').strip()
+_NUM_PROXIES = os.environ.get('DRF_NUM_PROXIES', '1' if IS_RENDER else '').strip()
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [

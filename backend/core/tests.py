@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import smtplib
 import tempfile
 import uuid
@@ -2486,3 +2487,76 @@ class Step9SecurityAndProductionTests(APITestCase):
             )
         self.assertEqual(resp.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         self.assertNotIn('sensitive internal sql error', str(resp.data))
+
+
+class Step10DeploymentConfigTests(APITestCase):
+    def test_health_check_exempt_from_ssl_redirect_in_production_mode(self):
+        with override_settings(
+            DEBUG=False,
+            SECURE_SSL_REDIRECT=True,
+            SECURE_REDIRECT_EXEMPT=[r'^api/health/?$'],
+        ):
+            res = self.client.get(reverse('api-health'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['status'], 'ok')
+        self.assertEqual(res.data['database'], 'ok')
+
+    def test_production_env_parsing_and_s3_fail_closed(self):
+        import importlib
+        import config.settings as proj_settings
+
+        original_env = {
+            k: os.environ.get(k)
+            for k in (
+                'DJANGO_DEBUG',
+                'DJANGO_SECRET_KEY',
+                'DJANGO_ALLOWED_HOSTS',
+                'DATABASE_URL',
+                'WKBN_MEDIA_STORAGE',
+                'AWS_STORAGE_BUCKET_NAME',
+                'RENDER',
+                'RENDER_EXTERNAL_HOSTNAME',
+            )
+        }
+        try:
+            os.environ['DJANGO_DEBUG'] = 'False'
+            os.environ['DJANGO_SECRET_KEY'] = 'a' * 40
+            os.environ['DATABASE_URL'] = (
+                'postgresql://wkbn_user:pw123@pg.render.internal:5432/wkbn?sslmode=require'
+            )
+            os.environ['RENDER'] = 'True'
+            os.environ['RENDER_EXTERNAL_HOSTNAME'] = 'wkbn-api.onrender.com'
+            os.environ['WKBN_MEDIA_STORAGE'] = 's3'
+            os.environ['AWS_STORAGE_BUCKET_NAME'] = 'wkbn-media-test'
+
+            reloaded = importlib.reload(proj_settings)
+            self.assertFalse(reloaded.DEBUG)
+            self.assertIn('wkbn-api.onrender.com', reloaded.ALLOWED_HOSTS)
+            self.assertEqual(
+                reloaded.DATABASES['default']['ENGINE'],
+                'django.db.backends.postgresql',
+            )
+            self.assertEqual(reloaded.DATABASES['default']['NAME'], 'wkbn')
+            self.assertEqual(
+                reloaded.DATABASES['default']['OPTIONS']['sslmode'], 'require'
+            )
+            self.assertEqual(
+                reloaded.STORAGES['default']['BACKEND'],
+                'storages.backends.s3.S3Storage',
+            )
+            self.assertEqual(
+                reloaded.STORAGES['staticfiles']['BACKEND'],
+                'whitenoise.storage.CompressedStaticFilesStorage',
+            )
+
+            # Fail closed if S3 storage selected without bucket name
+            os.environ['AWS_STORAGE_BUCKET_NAME'] = ''
+            with self.assertRaises(Exception):
+                importlib.reload(proj_settings)
+        finally:
+            for k, v in original_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            importlib.reload(proj_settings)

@@ -1,0 +1,117 @@
+# Render Blueprint for Wait Ko Bolo NO (WKBN) Backend API, Worker, and Managed PostgreSQL
+# Note: Background Workers (`type: worker`) require a paid Render instance plan (Starter+).
+# Obtain approval before applying paid resources via Render Dashboard / Blueprint sync.
+
+databases:
+  - name: wkbn-db
+    databaseName: wkbn
+    user: wkbn_user
+    plan: free
+
+services:
+  - type: web
+    name: wkbn-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: ./build.sh
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 60
+    healthCheckPath: /api/health/
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wkbn-db
+          property: connectionString
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: FRONTEND_PUBLIC_URL
+        sync: false
+      - key: DJANGO_USE_PROXY_HEADERS
+        value: "True"
+      - key: DRF_NUM_PROXIES
+        value: "1"
+      - key: WKBN_MEDIA_STORAGE
+        value: s3
+      - key: AWS_STORAGE_BUCKET_NAME
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_REGION_NAME
+        sync: false
+      - key: AWS_S3_ENDPOINT_URL
+        sync: false
+      - key: AWS_S3_CUSTOM_DOMAIN
+        sync: false
+      - key: WKBN_NOTIFICATION_ASYNC_WORKER
+        value: "True"
+      - key: WKBN_EMAIL_HOST
+        sync: false
+      - key: WKBN_EMAIL_PORT
+        value: "587"
+      - key: WKBN_EMAIL_HOST_USER
+        sync: false
+      - key: WKBN_EMAIL_HOST_PASSWORD
+        sync: false
+      - key: WKBN_EMAIL_FROM
+        sync: false
+      - key: WKBN_SMS_PROVIDER
+        sync: false
+      - key: WKBN_SMS_FROM_NUMBER
+        sync: false
+      - key: WKBN_TWILIO_ACCOUNT_SID
+        sync: false
+      - key: WKBN_TWILIO_AUTH_TOKEN
+        sync: false
+
+  - type: worker
+    name: wkbn-worker
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py process_notifications --interval 5 --limit 50 --stale-seconds 300
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wkbn-db
+          property: connectionString
+      - key: FRONTEND_PUBLIC_URL
+        sync: false
+      - key: WKBN_NOTIFICATION_ASYNC_WORKER
+        value: "True"
+      - key: WKBN_EMAIL_HOST
+        sync: false
+      - key: WKBN_EMAIL_PORT
+        value: "587"
+      - key: WKBN_EMAIL_HOST_USER
+        sync: false
+      - key: WKBN_EMAIL_HOST_PASSWORD
+        sync: false
+      - key: WKBN_EMAIL_FROM
+        sync: false
+      - key: WKBN_SMS_PROVIDER
+        sync: false
+      - key: WKBN_SMS_FROM_NUMBER
+        sync: false
+      - key: WKBN_TWILIO_ACCOUNT_SID
+        sync: false
+      - key: WKBN_TWILIO_AUTH_TOKEN
+        sync: false
