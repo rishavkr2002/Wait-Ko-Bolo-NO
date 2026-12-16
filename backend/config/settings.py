@@ -129,7 +129,10 @@ if _DATABASE_URL:
             'default': {
                 'ENGINE': 'django.db.backends.sqlite3',
                 'NAME': unquote(_parsed_db.path) or (BASE_DIR / 'db.sqlite3'),
-                'OPTIONS': {'timeout': 20},
+                'OPTIONS': {
+                    'timeout': 20,
+                    'transaction_mode': 'IMMEDIATE',
+                },
             }
         }
     else:
@@ -156,6 +159,7 @@ else:
                 'NAME': Path(os.environ.get('SQLITE_DB_PATH', BASE_DIR / 'db.sqlite3')),
                 'OPTIONS': {
                     'timeout': 20,
+                    'transaction_mode': 'IMMEDIATE',
                 },
             }
         }
