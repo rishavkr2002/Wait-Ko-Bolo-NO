@@ -38,6 +38,11 @@ class Organization(models.Model):
     phone = models.CharField(max_length=24, blank=True)
     address = models.TextField(blank=True)
     logo = models.URLField(max_length=500, blank=True)
+    logo_file = models.FileField(
+        upload_to='organization_logos/',
+        blank=True,
+        null=True,
+    )
     is_active = models.BooleanField(default=True)
     accepting_walkins = models.BooleanField(default=True)
     default_avg_service_minutes = models.PositiveIntegerField(default=5)

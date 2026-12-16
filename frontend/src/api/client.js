@@ -49,8 +49,10 @@ function extractErrorMessage(data, statusCode) {
 async function request(path, options = {}) {
   const url = `${API_BASE_URL}${path}`
   const token = getStoredToken()
+  const isFormData =
+    typeof FormData !== 'undefined' && options.body instanceof FormData
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {}),
   }
   if (token && !headers.Authorization) {
@@ -96,12 +98,12 @@ export const apiClient = {
   createOrganization: (payload) =>
     request('/api/organizations/', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: payload instanceof FormData ? payload : JSON.stringify(payload),
     }),
   updateOrganization: (organizationId, payload) =>
     request(`/api/organizations/${organizationId}/`, {
       method: 'PATCH',
-      body: JSON.stringify(payload),
+      body: payload instanceof FormData ? payload : JSON.stringify(payload),
     }),
   getQueues: (organizationId = null) =>
     request(

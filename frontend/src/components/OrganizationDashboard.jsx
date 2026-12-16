@@ -17,9 +17,9 @@ export function OrganizationDashboard({
         <div className="org-hero-top">
           <div className="org-identity">
             <OrganizationLogo
-              key={organization.logo || organization.name}
+              key={organization.logo_display_url || organization.logo || organization.name}
               name={organization.name}
-              logoUrl={organization.logo}
+              logoUrl={organization.logo_display_url || organization.logo}
               size="lg"
             />
             <div>

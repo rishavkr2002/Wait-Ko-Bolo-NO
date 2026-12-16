@@ -15,11 +15,14 @@ from .serializers import OrganizationSerializer
 User = get_user_model()
 
 
-def _user_auth_payload(user, token: Token | None = None) -> dict:
+def _user_auth_payload(user, request=None, token: Token | None = None) -> dict:
     organizations = Organization.objects.filter(owner=user)
+    context = {'request': request} if request is not None else {}
     payload = {
         'user': serialize_user(user),
-        'organizations': OrganizationSerializer(organizations, many=True).data,
+        'organizations': OrganizationSerializer(
+            organizations, many=True, context=context
+        ).data,
     }
     if token is not None:
         payload['token'] = token.key
@@ -37,7 +40,7 @@ class RegisterView(APIView):
         user = serializer.save()
         token, _ = Token.objects.get_or_create(user=user)
         return Response(
-            _user_auth_payload(user, token=token),
+            _user_auth_payload(user, request=request, token=token),
             status=status.HTTP_201_CREATED,
         )
 
@@ -65,7 +68,10 @@ class LoginView(APIView):
             )
 
         token, _ = Token.objects.get_or_create(user=user)
-        return Response(_user_auth_payload(user, token=token), status=status.HTTP_200_OK)
+        return Response(
+            _user_auth_payload(user, request=request, token=token),
+            status=status.HTTP_200_OK,
+        )
 
 
 class LogoutView(APIView):
@@ -91,4 +97,7 @@ class CurrentUserView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        return Response(_user_auth_payload(request.user), status=status.HTTP_200_OK)
+        return Response(
+            _user_auth_payload(request.user, request=request),
+            status=status.HTTP_200_OK,
+        )

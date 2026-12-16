@@ -1,5 +1,6 @@
 """DRF serializers for Wait Ko Bolo NO (WKBN) API."""
 
+import os
 import re
 
 from rest_framework import serializers
@@ -7,6 +8,8 @@ from rest_framework import serializers
 from .models import Organization, Queue, QueueToken
 
 PHONE_PATTERN = re.compile(r'^[0-9+\-\s()]{7,20}$')
+ALLOWED_LOGO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'}
+MAX_LOGO_BYTES = 2 * 1024 * 1024
 
 
 def compute_token_tracking(token: QueueToken) -> dict:
@@ -42,6 +45,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     owner_id = serializers.IntegerField(read_only=True)
     queue_count = serializers.SerializerMethodField()
     waiting_count = serializers.SerializerMethodField()
+    logo_display_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
@@ -56,6 +60,8 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'phone',
             'address',
             'logo',
+            'logo_file',
+            'logo_display_url',
             'is_active',
             'accepting_walkins',
             'default_avg_service_minutes',
@@ -68,11 +74,30 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'id',
             'owner_id',
             'slug',
+            'logo_display_url',
             'queue_count',
             'waiting_count',
             'created_at',
             'updated_at',
         ]
+
+    def to_internal_value(self, data):
+        # DRF treats omitted BooleanFields in multipart QueryDicts as False.
+        # Preserve model defaults on create and existing values on partial PATCH.
+        if hasattr(data, 'getlist'):
+            mutable = data.copy()
+            for bool_field in ('is_active', 'accepting_walkins'):
+                if bool_field not in mutable:
+                    if self.partial and self.instance is not None:
+                        mutable[bool_field] = (
+                            'true'
+                            if getattr(self.instance, bool_field)
+                            else 'false'
+                        )
+                    elif not self.partial:
+                        mutable[bool_field] = 'true'
+            data = mutable
+        return super().to_internal_value(data)
 
     def validate_name(self, value: str) -> str:
         cleaned = value.strip()
@@ -103,6 +128,27 @@ class OrganizationSerializer(serializers.ModelSerializer):
                 'Default service duration must be between 1 and 240 minutes.'
             )
         return value
+
+    def validate_logo_file(self, value):
+        if not value:
+            return value
+        _, ext = os.path.splitext(value.name.lower())
+        if ext not in ALLOWED_LOGO_EXTENSIONS:
+            raise serializers.ValidationError(
+                'Logo must be a PNG, JPG, JPEG, WEBP, GIF, or SVG image.'
+            )
+        if value.size > MAX_LOGO_BYTES:
+            raise serializers.ValidationError(
+                'Logo file size must not exceed 2 MB.'
+            )
+        return value
+
+    def get_logo_display_url(self, obj: Organization) -> str:
+        if obj.logo_file:
+            url = obj.logo_file.url
+            request = self.context.get('request')
+            return request.build_absolute_uri(url) if request else url
+        return obj.logo or ''
 
     def get_queue_count(self, obj: Organization) -> int:
         return obj.queues.count()

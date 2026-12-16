@@ -26,10 +26,28 @@ export function OrganizationProfileForm({
   const [phone, setPhone] = useState(organization.phone || '')
   const [address, setAddress] = useState(organization.address || '')
   const [logo, setLogo] = useState(organization.logo || '')
+  const [logoFile, setLogoFile] = useState(null)
+  const [logoPreview, setLogoPreview] = useState('')
 
   const [saving, setSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
+
+  function handleLogoFileChange(event) {
+    const file = event.target.files?.[0] || null
+    setLogoFile(file)
+    if (!file) {
+      setLogoPreview('')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoPreview(reader.result)
+      }
+    }
+    reader.readAsDataURL(file)
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -43,16 +61,34 @@ export function OrganizationProfileForm({
 
     setSaving(true)
     try {
-      const updated = await apiClient.updateOrganization(organization.id, {
-        name: name.trim(),
-        category,
-        description: description.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        address: address.trim(),
-        logo: logo.trim(),
-      })
+      let payload
+      if (logoFile) {
+        const formData = new FormData()
+        formData.append('name', name.trim())
+        formData.append('category', category)
+        formData.append('description', description.trim())
+        formData.append('email', email.trim())
+        formData.append('phone', phone.trim())
+        formData.append('address', address.trim())
+        formData.append('logo', logo.trim())
+        formData.append('logo_file', logoFile)
+        payload = formData
+      } else {
+        payload = {
+          name: name.trim(),
+          category,
+          description: description.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          address: address.trim(),
+          logo: logo.trim(),
+        }
+      }
+
+      const updated = await apiClient.updateOrganization(organization.id, payload)
       await onUpdated(updated)
+      setLogoFile(null)
+      setLogoPreview('')
       setSuccessMessage(`Saved profile updates for "${updated.name}".`)
     } catch (err) {
       if (err.status === 401) {
@@ -65,14 +101,21 @@ export function OrganizationProfileForm({
     }
   }
 
+  const resolvedPreview =
+    logoPreview ||
+    organization.logo_display_url ||
+    logo.trim() ||
+    organization.logo ||
+    ''
+
   return (
     <section className="dark-card">
       <div className="dark-card-header org-profile-head">
         <div className="org-identity">
           <OrganizationLogo
-            key={logo || name}
+            key={resolvedPreview || name}
             name={name || organization.name}
-            logoUrl={logo.trim()}
+            logoUrl={resolvedPreview}
             size="lg"
           />
           <div>
@@ -181,16 +224,31 @@ export function OrganizationProfileForm({
           />
         </div>
 
-        <div className="dark-field">
-          <label htmlFor="profile-logo">Logo URL (optional)</label>
-          <input
-            id="profile-logo"
-            type="url"
-            placeholder="https://example.com/logo.png"
-            value={logo}
-            onChange={(e) => setLogo(e.target.value)}
-            disabled={saving}
-          />
+        <div className="dark-form-row">
+          <div className="dark-field">
+            <label htmlFor="profile-logo-file">
+              Upload Organization Logo (PNG/JPG/SVG/WEBP)
+            </label>
+            <input
+              id="profile-logo-file"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+              onChange={handleLogoFileChange}
+              disabled={saving}
+            />
+          </div>
+
+          <div className="dark-field">
+            <label htmlFor="profile-logo">Or Logo URL (optional)</label>
+            <input
+              id="profile-logo"
+              type="url"
+              placeholder="https://example.com/logo.png"
+              value={logo}
+              onChange={(e) => setLogo(e.target.value)}
+              disabled={saving}
+            />
+          </div>
         </div>
 
         <div>

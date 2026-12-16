@@ -25,11 +25,29 @@ export function BusinessOnboarding({
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
   const [logo, setLogo] = useState('')
+  const [logoFile, setLogoFile] = useState(null)
+  const [logoPreview, setLogoPreview] = useState('')
   const [defaultAvgMinutes, setDefaultAvgMinutes] = useState('5')
   const [acceptingWalkins, setAcceptingWalkins] = useState(true)
 
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+
+  function handleLogoFileChange(event) {
+    const file = event.target.files?.[0] || null
+    setLogoFile(file)
+    if (!file) {
+      setLogoPreview('')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoPreview(reader.result)
+      }
+    }
+    reader.readAsDataURL(file)
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -42,17 +60,39 @@ export function BusinessOnboarding({
 
     setSubmitting(true)
     try {
-      const created = await apiClient.createOrganization({
-        name: name.trim(),
-        category,
-        description: description.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        address: address.trim(),
-        logo: logo.trim(),
-        default_avg_service_minutes: Number(defaultAvgMinutes) || 5,
-        accepting_walkins: acceptingWalkins,
-      })
+      let payload
+      if (logoFile) {
+        const formData = new FormData()
+        formData.append('name', name.trim())
+        formData.append('category', category)
+        formData.append('description', description.trim())
+        formData.append('email', email.trim())
+        formData.append('phone', phone.trim())
+        formData.append('address', address.trim())
+        formData.append('logo', logo.trim())
+        formData.append('logo_file', logoFile)
+        formData.append(
+          'default_avg_service_minutes',
+          String(Number(defaultAvgMinutes) || 5)
+        )
+        formData.append('is_active', 'true')
+        formData.append('accepting_walkins', acceptingWalkins ? 'true' : 'false')
+        payload = formData
+      } else {
+        payload = {
+          name: name.trim(),
+          category,
+          description: description.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          address: address.trim(),
+          logo: logo.trim(),
+          default_avg_service_minutes: Number(defaultAvgMinutes) || 5,
+          accepting_walkins: acceptingWalkins,
+        }
+      }
+
+      const created = await apiClient.createOrganization(payload)
       await onCreated(created)
     } catch (err) {
       if (err.status === 401) {
@@ -64,6 +104,8 @@ export function BusinessOnboarding({
       setSubmitting(false)
     }
   }
+
+  const resolvedPreview = logoPreview || logo.trim()
 
   return (
     <section className="onboarding-layout">
@@ -80,9 +122,9 @@ export function BusinessOnboarding({
         <div className="onboarding-preview-box">
           <div className="onboarding-preview-head">
             <OrganizationLogo
-              key={logo}
+              key={resolvedPreview || name}
               name={name || 'Your Business'}
-              logoUrl={logo.trim()}
+              logoUrl={resolvedPreview}
               size="lg"
             />
             <div>
@@ -216,7 +258,20 @@ export function BusinessOnboarding({
 
           <div className="dark-form-row">
             <div className="dark-field">
-              <label htmlFor="onboard-logo">Logo URL (optional)</label>
+              <label htmlFor="onboard-logo-file">
+                Upload Organization Logo (optional)
+              </label>
+              <input
+                id="onboard-logo-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                onChange={handleLogoFileChange}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="dark-field">
+              <label htmlFor="onboard-logo">Or Logo URL (optional)</label>
               <input
                 id="onboard-logo"
                 type="url"
@@ -226,21 +281,21 @@ export function BusinessOnboarding({
                 disabled={submitting}
               />
             </div>
+          </div>
 
-            <div className="dark-field">
-              <label htmlFor="onboard-avg-minutes">
-                Default Service Time (min)
-              </label>
-              <input
-                id="onboard-avg-minutes"
-                type="number"
-                min={1}
-                max={240}
-                value={defaultAvgMinutes}
-                onChange={(e) => setDefaultAvgMinutes(e.target.value)}
-                disabled={submitting}
-              />
-            </div>
+          <div className="dark-field" style={{ maxWidth: 280 }}>
+            <label htmlFor="onboard-avg-minutes">
+              Default Service Time (min)
+            </label>
+            <input
+              id="onboard-avg-minutes"
+              type="number"
+              min={1}
+              max={240}
+              value={defaultAvgMinutes}
+              onChange={(e) => setDefaultAvgMinutes(e.target.value)}
+              disabled={submitting}
+            />
           </div>
 
           <label className="dark-checkbox-row">

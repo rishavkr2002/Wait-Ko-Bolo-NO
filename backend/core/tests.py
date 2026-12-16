@@ -1,6 +1,10 @@
 """API tests for Wait Ko Bolo NO (WKBN) authentication, ownership, and queues."""
 
+import tempfile
+
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.authtoken.models import Token
@@ -450,3 +454,50 @@ class OrganizationManagementTests(APITestCase):
         self.assertEqual(org1_queues.data[0]['name'], 'Primary Queue')
         self.assertEqual(len(org2_queues.data), 1)
         self.assertEqual(org2_queues.data[0]['name'], 'Branch Queue')
+
+    def test_upload_organization_logo_file_and_reject_invalid_extension(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        detail_url = reverse('organization-detail', kwargs={'pk': self.org_a_id})
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            with override_settings(MEDIA_ROOT=media_dir):
+                svg_bytes = (
+                    b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                    b'<rect width="32" height="32" fill="#3b82f6"/></svg>'
+                )
+                logo_upload = SimpleUploadedFile(
+                    'clinic-logo.svg',
+                    svg_bytes,
+                    content_type='image/svg+xml',
+                )
+                patch_res = self.client.patch(
+                    detail_url,
+                    {'logo_file': logo_upload},
+                    format='multipart',
+                )
+                self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+                self.assertIn('/media/organization_logos/', patch_res.data['logo_display_url'])
+                self.assertTrue(patch_res.data['is_active'])
+                self.assertTrue(patch_res.data['accepting_walkins'])
+
+                create_res = self.client.post(
+                    self.org_list_url,
+                    {'name': 'Multipart Clinic', 'logo_file': SimpleUploadedFile('m.svg', svg_bytes, content_type='image/svg+xml')},
+                    format='multipart',
+                )
+                self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+                self.assertTrue(create_res.data['is_active'])
+                self.assertTrue(create_res.data['accepting_walkins'])
+
+                invalid_file = SimpleUploadedFile(
+                    'script.txt',
+                    b'not an image',
+                    content_type='text/plain',
+                )
+                bad_res = self.client.patch(
+                    detail_url,
+                    {'logo_file': invalid_file},
+                    format='multipart',
+                )
+                self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('logo_file', bad_res.data)

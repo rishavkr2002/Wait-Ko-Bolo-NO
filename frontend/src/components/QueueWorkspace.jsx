@@ -212,9 +212,15 @@ export function QueueWorkspace({
           {activeOrganization ? (
             <div className="switcher-active-box">
               <OrganizationLogo
-                key={activeOrganization.logo || activeOrganization.name}
+                key={
+                  activeOrganization.logo_display_url ||
+                  activeOrganization.logo ||
+                  activeOrganization.name
+                }
                 name={activeOrganization.name}
-                logoUrl={activeOrganization.logo}
+                logoUrl={
+                  activeOrganization.logo_display_url || activeOrganization.logo
+                }
                 size="sm"
               />
               <div className="switcher-active-meta">
