@@ -3,13 +3,16 @@ import { OrganizationLogo } from './OrganizationLogo'
 export function OrganizationDashboard({
   organization,
   queues,
+  counters = [],
   loadingQueues,
   onNavigateTab,
 }) {
+  const isOwner = organization.access_role === 'OWNER'
   const waitingTotal = queues.reduce(
     (sum, queue) => sum + (queue.waiting_count || 0),
     0
   )
+  const activeCounterCount = counters.filter((c) => c.is_active).length
 
   return (
     <div className="org-dashboard-stack">
@@ -17,7 +20,11 @@ export function OrganizationDashboard({
         <div className="org-hero-top">
           <div className="org-identity">
             <OrganizationLogo
-              key={organization.logo_display_url || organization.logo || organization.name}
+              key={
+                organization.logo_display_url ||
+                organization.logo ||
+                organization.name
+              }
               name={organization.name}
               logoUrl={organization.logo_display_url || organization.logo}
               size="lg"
@@ -36,6 +43,9 @@ export function OrganizationDashboard({
                   {organization.accepting_walkins
                     ? 'Walk-ins Open'
                     : 'Walk-ins Paused'}
+                </span>
+                <span className="status-chip open">
+                  Role: {organization.access_role || 'OWNER'}
                 </span>
               </div>
               <h2 className="org-dashboard-name">{organization.name}</h2>
@@ -57,17 +67,28 @@ export function OrganizationDashboard({
             <button
               type="button"
               className="btn btn-outline-dark btn-sm"
-              onClick={() => onNavigateTab('profile')}
+              onClick={() => onNavigateTab('counters')}
             >
-              Edit Profile
+              Counters
             </button>
-            <button
-              type="button"
-              className="btn btn-outline-dark btn-sm"
-              onClick={() => onNavigateTab('settings')}
-            >
-              Settings
-            </button>
+            {isOwner && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-outline-dark btn-sm"
+                  onClick={() => onNavigateTab('profile')}
+                >
+                  Edit Profile
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-dark btn-sm"
+                  onClick={() => onNavigateTab('settings')}
+                >
+                  Settings
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -93,10 +114,16 @@ export function OrganizationDashboard({
         </div>
       </section>
 
-      <div className="workspace-kpis">
+      <div className="workspace-kpis workspace-kpis-4">
         <div className="dark-kpi-card">
           <span className="kpi-label">Organization Queues</span>
           <strong className="kpi-value">{queues.length}</strong>
+        </div>
+        <div className="dark-kpi-card">
+          <span className="kpi-label">Active Counters</span>
+          <strong className="kpi-value">
+            {activeCounterCount} / {counters.length}
+          </strong>
         </div>
         <div className="dark-kpi-card">
           <span className="kpi-label">Waiting Customers</span>
@@ -114,10 +141,66 @@ export function OrganizationDashboard({
         <div className="dark-card-header org-section-head">
           <div>
             <h3 className="dark-card-title">
+              Service Counters ({counters.length})
+            </h3>
+            <p className="dark-card-subtitle">
+              Active counters increase parallel service capacity and lower
+              approximate wait times.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline-dark btn-sm"
+            onClick={() => onNavigateTab('counters')}
+          >
+            Manage Counters &rarr;
+          </button>
+        </div>
+
+        {counters.length === 0 ? (
+          <div className="dark-empty-state">
+            No service counters created yet. Add counters to route queues and
+            assign staff.
+          </div>
+        ) : (
+          <div className="preview-queue-rows">
+            {counters.map((counter) => (
+              <div key={counter.id} className="preview-queue-row">
+                <div>
+                  <div className="preview-q-name">{counter.name}</div>
+                  <div className="preview-q-meta">
+                    {counter.description || 'Service desk'} &middot;{' '}
+                    {counter.queue_count} queue(s)
+                  </div>
+                </div>
+                <div className="preview-q-stats">
+                  <span>
+                    Active Tokens: <strong>{counter.active_tokens_count}</strong>
+                  </span>
+                  <span>
+                    Staff: <strong>{counter.assigned_staff_count}</strong>
+                  </span>
+                  <span
+                    className={`status-chip ${counter.is_active ? 'open' : 'closed'}`}
+                  >
+                    {counter.is_active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="dark-card">
+        <div className="dark-card-header org-section-head">
+          <div>
+            <h3 className="dark-card-title">
               Queues for {organization.name}
             </h3>
             <p className="dark-card-subtitle">
-              Strictly isolated to this organization.
+              Wait times shown are approximate based on current queue depth and
+              active counters.
             </p>
           </div>
           <button
@@ -151,7 +234,8 @@ export function OrganizationDashboard({
                 <div>
                   <div className="preview-q-name">{queue.name}</div>
                   <div className="preview-q-meta">
-                    Prefix <code>{queue.code_prefix}</code> &middot; Avg{' '}
+                    Prefix <code>{queue.code_prefix}</code> &middot;{' '}
+                    {queue.counter_name || 'All Active Counters'} &middot; Avg{' '}
                     {queue.avg_service_minutes}m
                   </div>
                 </div>
@@ -160,7 +244,15 @@ export function OrganizationDashboard({
                     Serving: <strong>{queue.currently_serving || '—'}</strong>
                   </span>
                   <span>
-                    Waiting: <strong>{queue.waiting_count}</strong>
+                    Waiting:{' '}
+                    <strong>
+                      {queue.waiting_count}
+                      {queue.max_capacity ? `/${queue.max_capacity}` : ''}
+                    </strong>
+                  </span>
+                  <span>
+                    Est. Wait:{' '}
+                    <strong>~{queue.estimated_wait_minutes}m</strong>
                   </span>
                   <span
                     className={`status-chip ${queue.status.toLowerCase()}`}

@@ -1,33 +1,63 @@
 """DRF serializers for Wait Ko Bolo NO (WKBN) API."""
 
+import math
 import os
 import re
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.db import transaction
+from django.db.models import Q
 from rest_framework import serializers
 
-from .models import Organization, Queue, QueueToken
+from .models import (
+    Organization,
+    Queue,
+    QueueToken,
+    ServiceCounter,
+    StaffMember,
+    TokenHistory,
+    UserProfile,
+)
+
+User = get_user_model()
 
 PHONE_PATTERN = re.compile(r'^[0-9+\-\s()]{7,20}$')
 ALLOWED_LOGO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'}
 MAX_LOGO_BYTES = 2 * 1024 * 1024
 
 
+def get_effective_active_counters(queue: Queue) -> int:
+    """Return active counter capacity serving the given queue."""
+    if queue.counter_id is not None:
+        return 1
+    if queue.organization_id is not None:
+        active_count = queue.organization.counters.filter(is_active=True).count()
+        return max(1, active_count)
+    return 1
+
+
 def compute_token_tracking(token: QueueToken) -> dict:
-    """Compute live position ahead and estimated wait time for a token."""
+    """Compute live position ahead and approximate estimated wait time for a token."""
     queue = token.queue
-    serving_token = (
-        queue.tokens.filter(status=QueueToken.Status.SERVING)
-        .order_by('-served_at', '-token_number')
-        .first()
-    )
+    serving_tokens = queue.tokens.filter(
+        status=QueueToken.Status.SERVING
+    ).order_by('-served_at', '-token_number')
+    serving_token = serving_tokens.first()
+    serving_count = serving_tokens.count()
+    active_counters = get_effective_active_counters(queue)
 
     if token.status == QueueToken.Status.WAITING:
         ahead_count = queue.tokens.filter(
             status=QueueToken.Status.WAITING,
             token_number__lt=token.token_number,
         ).count()
-        position_ahead = ahead_count + (1 if serving_token else 0)
-        estimated_wait_minutes = position_ahead * queue.avg_service_minutes
+        position_ahead = ahead_count + serving_count
+        estimated_wait_minutes = (
+            math.ceil((position_ahead * queue.avg_service_minutes) / active_counters)
+            if position_ahead > 0
+            else 0
+        )
     else:
         position_ahead = 0
         estimated_wait_minutes = 0
@@ -35,7 +65,10 @@ def compute_token_tracking(token: QueueToken) -> dict:
     return {
         'position_ahead': position_ahead,
         'estimated_wait_minutes': estimated_wait_minutes,
+        'active_counters_count': active_counters,
         'currently_serving_code': serving_token.token_code if serving_token else None,
+        'is_estimate_approximate': True,
+        'estimate_note': 'Approximate wait time based on queue pace and active counters.',
     }
 
 
@@ -45,13 +78,18 @@ class OrganizationSerializer(serializers.ModelSerializer):
     owner_id = serializers.IntegerField(read_only=True)
     queue_count = serializers.SerializerMethodField()
     waiting_count = serializers.SerializerMethodField()
+    counter_count = serializers.SerializerMethodField()
     logo_display_url = serializers.SerializerMethodField()
+    access_role = serializers.SerializerMethodField()
+    assigned_counter_ids = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
         fields = [
             'id',
             'owner_id',
+            'access_role',
+            'assigned_counter_ids',
             'name',
             'slug',
             'category',
@@ -67,23 +105,25 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'default_avg_service_minutes',
             'queue_count',
             'waiting_count',
+            'counter_count',
             'created_at',
             'updated_at',
         ]
         read_only_fields = [
             'id',
             'owner_id',
+            'access_role',
+            'assigned_counter_ids',
             'slug',
             'logo_display_url',
             'queue_count',
             'waiting_count',
+            'counter_count',
             'created_at',
             'updated_at',
         ]
 
     def to_internal_value(self, data):
-        # DRF treats omitted BooleanFields in multipart QueryDicts as False.
-        # Preserve model defaults on create and existing values on partial PATCH.
         if hasattr(data, 'getlist'):
             mutable = data.copy()
             for bool_field in ('is_active', 'accepting_walkins'):
@@ -143,6 +183,26 @@ class OrganizationSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def get_access_role(self, obj: Organization) -> str:
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated:
+            return 'NONE'
+        if obj.owner_id == user.id:
+            return 'OWNER'
+        staff = obj.staff_members.filter(user=user, is_active=True).first()
+        return staff.role if staff else 'NONE'
+
+    def get_assigned_counter_ids(self, obj: Organization) -> list[int]:
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or obj.owner_id == user.id:
+            return []
+        staff = obj.staff_members.filter(user=user, is_active=True).first()
+        if not staff:
+            return []
+        return list(staff.counters.values_list('id', flat=True))
+
     def get_logo_display_url(self, obj: Organization) -> str:
         if obj.logo_file:
             url = obj.logo_file.url
@@ -159,13 +219,278 @@ class OrganizationSerializer(serializers.ModelSerializer):
             status=QueueToken.Status.WAITING,
         ).count()
 
+    def get_counter_count(self, obj: Organization) -> int:
+        return obj.counters.count()
+
+
+class ServiceCounterSerializer(serializers.ModelSerializer):
+    """Serializer for physical/virtual service counters."""
+
+    organization_name = serializers.CharField(
+        source='organization.name', read_only=True
+    )
+    queue_count = serializers.SerializerMethodField()
+    active_tokens_count = serializers.SerializerMethodField()
+    assigned_staff_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ServiceCounter
+        fields = [
+            'id',
+            'organization',
+            'organization_name',
+            'name',
+            'description',
+            'is_active',
+            'queue_count',
+            'active_tokens_count',
+            'assigned_staff_count',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'organization_name',
+            'queue_count',
+            'active_tokens_count',
+            'assigned_staff_count',
+            'created_at',
+            'updated_at',
+        ]
+
+    def validate_name(self, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise serializers.ValidationError(
+                'Counter name must be at least 2 characters long.'
+            )
+        return cleaned
+
+    def validate(self, attrs):
+        organization = attrs.get('organization') or (
+            self.instance.organization if self.instance else None
+        )
+        name = attrs.get('name') or (
+            self.instance.name if self.instance else None
+        )
+        if organization and name:
+            dup_qs = ServiceCounter.objects.filter(
+                organization=organization,
+                name__iexact=name.strip(),
+            )
+            if self.instance:
+                dup_qs = dup_qs.exclude(pk=self.instance.pk)
+            if dup_qs.exists():
+                raise serializers.ValidationError(
+                    {'name': 'A counter with this name already exists in this organization.'}
+                )
+        return attrs
+
+    def get_queue_count(self, obj: ServiceCounter) -> int:
+        return obj.queues.count()
+
+    def get_active_tokens_count(self, obj: ServiceCounter) -> int:
+        return QueueToken.objects.filter(
+            queue__counter=obj,
+            status__in=[QueueToken.Status.WAITING, QueueToken.Status.SERVING],
+        ).count()
+
+    def get_assigned_staff_count(self, obj: ServiceCounter) -> int:
+        return obj.assigned_staff.filter(is_active=True).count()
+
+
+class StaffMemberSerializer(serializers.ModelSerializer):
+    """Serializer for managing organization staff and counter assignments."""
+
+    organization_name = serializers.CharField(
+        source='organization.name', read_only=True
+    )
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    counter_details = serializers.SerializerMethodField()
+    has_account = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StaffMember
+        fields = [
+            'id',
+            'organization',
+            'organization_name',
+            'user_id',
+            'has_account',
+            'full_name',
+            'email',
+            'password',
+            'role',
+            'counters',
+            'counter_details',
+            'is_active',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'organization_name',
+            'user_id',
+            'has_account',
+            'counter_details',
+            'created_at',
+            'updated_at',
+        ]
+
+    def validate_full_name(self, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise serializers.ValidationError(
+                'Staff name must be at least 2 characters long.'
+            )
+        return cleaned
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_password(self, value: str) -> str:
+        if value:
+            validate_password(value)
+        return value
+
+    def validate(self, attrs):
+        organization = attrs.get('organization') or (
+            self.instance.organization if self.instance else None
+        )
+        email = attrs.get('email') or (
+            self.instance.email if self.instance else None
+        )
+        counters = attrs.get('counters')
+
+        if organization and email:
+            dup_qs = StaffMember.objects.filter(
+                organization=organization,
+                email__iexact=email,
+            )
+            if self.instance:
+                dup_qs = dup_qs.exclude(pk=self.instance.pk)
+            if dup_qs.exists():
+                raise serializers.ValidationError(
+                    {'email': 'This staff email is already added to this organization.'}
+                )
+
+        if organization and counters is not None:
+            for counter in counters:
+                if counter.organization_id != organization.id:
+                    raise serializers.ValidationError(
+                        {'counters': f'Counter "{counter.name}" belongs to another organization.'}
+                    )
+
+        return attrs
+
+    def _resolve_or_create_user(self, email: str, full_name: str, password: str):
+        existing_user = User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email)
+        ).first()
+        if existing_user is not None:
+            return existing_user
+        if password:
+            user = User.objects.create_user(
+                username=email,
+                email=email,
+                password=password,
+                first_name=full_name[:150],
+            )
+            UserProfile.objects.create(user=user, full_name=full_name)
+            return user
+        return None
+
+    def create(self, validated_data):
+        counters = validated_data.pop('counters', [])
+        password = validated_data.pop('password', '')
+        email = validated_data['email']
+        full_name = validated_data['full_name']
+
+        with transaction.atomic():
+            linked_user = self._resolve_or_create_user(
+                email=email,
+                full_name=full_name,
+                password=password,
+            )
+            staff = StaffMember.objects.create(
+                user=linked_user,
+                **validated_data,
+            )
+            if counters:
+                staff.counters.set(counters)
+        return staff
+
+    def update(self, instance, validated_data):
+        counters = validated_data.pop('counters', None)
+        password = validated_data.pop('password', '')
+
+        with transaction.atomic():
+            for attr, val in validated_data.items():
+                setattr(instance, attr, val)
+
+            if instance.user is None:
+                instance.user = self._resolve_or_create_user(
+                    email=instance.email,
+                    full_name=instance.full_name,
+                    password=password,
+                )
+            elif password:
+                instance.user.set_password(password)
+                instance.user.save(update_fields=['password'])
+
+            instance.save()
+            if counters is not None:
+                instance.counters.set(counters)
+        return instance
+
+    def get_counter_details(self, obj: StaffMember) -> list[dict]:
+        return [
+            {
+                'id': c.id,
+                'name': c.name,
+                'is_active': c.is_active,
+            }
+            for c in obj.counters.all()
+        ]
+
+    def get_has_account(self, obj: StaffMember) -> bool:
+        return obj.user_id is not None
+
+
+class TokenHistorySerializer(serializers.ModelSerializer):
+    """Serializer for token status transition history (safe for public tracking)."""
+
+    counter_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TokenHistory
+        fields = [
+            'id',
+            'action',
+            'from_status',
+            'to_status',
+            'counter_name',
+            'note',
+            'created_at',
+        ]
+
+    def get_counter_name(self, obj: TokenHistory) -> str | None:
+        return obj.counter.name if obj.counter else None
+
 
 class QueueTokenSerializer(serializers.ModelSerializer):
-    """Serializer for queue tokens including live tracking metrics."""
+    """Serializer for queue tokens including live tracking metrics and history."""
 
     queue_name = serializers.CharField(source='queue.name', read_only=True)
     organization_name = serializers.SerializerMethodField()
+    served_by_counter_name = serializers.SerializerMethodField()
     tracking = serializers.SerializerMethodField()
+    history = TokenHistorySerializer(many=True, read_only=True)
 
     class Meta:
         model = QueueToken
@@ -174,43 +499,71 @@ class QueueTokenSerializer(serializers.ModelSerializer):
             'queue',
             'queue_name',
             'organization_name',
+            'served_by_counter',
+            'served_by_counter_name',
             'token_number',
             'token_code',
             'customer_name',
             'customer_phone',
             'status',
+            'called_count',
             'joined_at',
             'served_at',
+            'skipped_at',
+            'recalled_at',
             'completed_at',
             'tracking',
+            'history',
         ]
         read_only_fields = [
             'id',
             'queue',
+            'served_by_counter',
             'token_number',
             'token_code',
             'status',
+            'called_count',
             'joined_at',
             'served_at',
+            'skipped_at',
+            'recalled_at',
             'completed_at',
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        # Never expose customer phone numbers on unauthenticated/public endpoints
+        if not user or not user.is_authenticated:
+            data.pop('customer_phone', None)
+        return data
 
     def get_organization_name(self, obj: QueueToken) -> str:
         if obj.queue.organization:
             return obj.queue.organization.name
         return 'WKBN'
 
+    def get_served_by_counter_name(self, obj: QueueToken) -> str | None:
+        return obj.served_by_counter.name if obj.served_by_counter else None
+
     def get_tracking(self, obj: QueueToken) -> dict:
         return compute_token_tracking(obj)
 
 
 class QueueSerializer(serializers.ModelSerializer):
-    """Serializer for virtual queues with live summary counts."""
+    """Serializer for virtual queues with configuration and live summary counts."""
 
     organization_name = serializers.SerializerMethodField()
+    counter_name = serializers.SerializerMethodField()
     waiting_count = serializers.SerializerMethodField()
+    serving_count = serializers.SerializerMethodField()
+    skipped_count = serializers.SerializerMethodField()
+    completed_count = serializers.SerializerMethodField()
+    active_counters_count = serializers.SerializerMethodField()
     currently_serving = serializers.SerializerMethodField()
     estimated_wait_minutes = serializers.SerializerMethodField()
+    is_estimate_approximate = serializers.SerializerMethodField()
 
     class Meta:
         model = Queue
@@ -218,29 +571,48 @@ class QueueSerializer(serializers.ModelSerializer):
             'id',
             'organization',
             'organization_name',
+            'counter',
+            'counter_name',
             'name',
             'code_prefix',
             'description',
             'status',
+            'is_active',
+            'max_capacity',
             'avg_service_minutes',
             'current_token_number',
             'next_token_number',
             'waiting_count',
+            'serving_count',
+            'skipped_count',
+            'completed_count',
+            'active_counters_count',
             'currently_serving',
             'estimated_wait_minutes',
+            'is_estimate_approximate',
             'created_at',
+            'updated_at',
         ]
         read_only_fields = [
             'id',
             'current_token_number',
             'next_token_number',
             'created_at',
+            'updated_at',
         ]
 
     def validate_name(self, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise serializers.ValidationError('Queue name cannot be empty.')
+        return cleaned
+
+    def validate_code_prefix(self, value: str) -> str:
+        cleaned = value.strip().upper()
+        if not cleaned or not re.match(r'^[A-Z0-9\-]{1,8}$', cleaned):
+            raise serializers.ValidationError(
+                'Token prefix must be 1–8 alphanumeric characters (or hyphen).'
+            )
         return cleaned
 
     def validate_avg_service_minutes(self, value: int) -> int:
@@ -250,11 +622,45 @@ class QueueSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_max_capacity(self, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise serializers.ValidationError(
+                'Maximum queue capacity must be at least 1.'
+            )
+        return value
+
+    def validate(self, attrs):
+        organization = attrs.get('organization') or (
+            self.instance.organization if self.instance else None
+        )
+        counter = attrs.get('counter')
+        if counter is not None and organization is not None:
+            if counter.organization_id != organization.id:
+                raise serializers.ValidationError(
+                    {'counter': 'Selected counter belongs to a different organization.'}
+                )
+        return attrs
+
     def get_organization_name(self, obj: Queue) -> str:
         return obj.organization.name if obj.organization else 'WKBN'
 
+    def get_counter_name(self, obj: Queue) -> str | None:
+        return obj.counter.name if obj.counter else None
+
     def get_waiting_count(self, obj: Queue) -> int:
         return obj.tokens.filter(status=QueueToken.Status.WAITING).count()
+
+    def get_serving_count(self, obj: Queue) -> int:
+        return obj.tokens.filter(status=QueueToken.Status.SERVING).count()
+
+    def get_skipped_count(self, obj: Queue) -> int:
+        return obj.tokens.filter(status=QueueToken.Status.SKIPPED).count()
+
+    def get_completed_count(self, obj: Queue) -> int:
+        return obj.tokens.filter(status=QueueToken.Status.COMPLETED).count()
+
+    def get_active_counters_count(self, obj: Queue) -> int:
+        return get_effective_active_counters(obj)
 
     def get_currently_serving(self, obj: Queue) -> str | None:
         serving = (
@@ -266,8 +672,15 @@ class QueueSerializer(serializers.ModelSerializer):
 
     def get_estimated_wait_minutes(self, obj: Queue) -> int:
         waiting = self.get_waiting_count(obj)
-        has_serving = 1 if self.get_currently_serving(obj) else 0
-        return (waiting + has_serving) * obj.avg_service_minutes
+        has_serving = self.get_serving_count(obj)
+        total_ahead = waiting + has_serving
+        if total_ahead == 0:
+            return 0
+        active_counters = get_effective_active_counters(obj)
+        return math.ceil((total_ahead * obj.avg_service_minutes) / active_counters)
+
+    def get_is_estimate_approximate(self, obj: Queue) -> bool:
+        return True
 
 
 class JoinQueueSerializer(serializers.Serializer):

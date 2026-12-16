@@ -16,7 +16,14 @@ User = get_user_model()
 
 
 def _user_auth_payload(user, request=None, token: Token | None = None) -> dict:
-    organizations = Organization.objects.filter(owner=user)
+    organizations = (
+        Organization.objects.filter(
+            Q(owner=user)
+            | Q(staff_members__user=user, staff_members__is_active=True)
+        )
+        .distinct()
+        .order_by('name', 'id')
+    )
     context = {'request': request} if request is not None else {}
     payload = {
         'user': serialize_user(user),
@@ -92,7 +99,7 @@ class LogoutView(APIView):
 
 
 class CurrentUserView(APIView):
-    """Return the authenticated user's profile and owned organizations."""
+    """Return the authenticated user's profile and accessible organizations."""
 
     permission_classes = [IsAuthenticated]
 

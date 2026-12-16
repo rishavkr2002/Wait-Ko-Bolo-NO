@@ -2,7 +2,15 @@
 
 from django.contrib import admin
 
-from .models import Organization, Queue, QueueToken, UserProfile
+from .models import (
+    Organization,
+    Queue,
+    QueueToken,
+    ServiceCounter,
+    StaffMember,
+    TokenHistory,
+    UserProfile,
+)
 
 
 @admin.register(UserProfile)
@@ -28,18 +36,35 @@ class OrganizationAdmin(admin.ModelAdmin):
     prepopulated_fields = {'slug': ('name',)}
 
 
+@admin.register(ServiceCounter)
+class ServiceCounterAdmin(admin.ModelAdmin):
+    list_display = ('name', 'organization', 'is_active', 'created_at')
+    list_filter = ('is_active', 'organization')
+    search_fields = ('name', 'organization__name')
+
+
+@admin.register(StaffMember)
+class StaffMemberAdmin(admin.ModelAdmin):
+    list_display = ('full_name', 'email', 'organization', 'role', 'is_active')
+    list_filter = ('role', 'is_active', 'organization')
+    search_fields = ('full_name', 'email', 'organization__name')
+
+
 @admin.register(Queue)
 class QueueAdmin(admin.ModelAdmin):
     list_display = (
         'name',
         'organization',
+        'counter',
         'code_prefix',
         'status',
+        'is_active',
+        'max_capacity',
         'current_token_number',
         'next_token_number',
         'avg_service_minutes',
     )
-    list_filter = ('status', 'organization')
+    list_filter = ('status', 'is_active', 'organization')
     search_fields = ('name', 'code_prefix')
 
 
@@ -50,7 +75,15 @@ class QueueTokenAdmin(admin.ModelAdmin):
         'customer_name',
         'queue',
         'status',
+        'called_count',
         'joined_at',
     )
     list_filter = ('status', 'queue')
     search_fields = ('token_code', 'customer_name', 'customer_phone')
+
+
+@admin.register(TokenHistory)
+class TokenHistoryAdmin(admin.ModelAdmin):
+    list_display = ('token', 'action', 'from_status', 'to_status', 'created_at')
+    list_filter = ('action', 'to_status')
+    search_fields = ('token__token_code', 'note')

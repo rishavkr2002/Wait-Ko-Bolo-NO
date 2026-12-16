@@ -1,14 +1,16 @@
 """API tests for Wait Ko Bolo NO (WKBN) authentication, ownership, and queues."""
 
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.db import connections
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.authtoken.models import Token
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from .models import Organization, Queue, QueueToken
 
@@ -501,3 +503,525 @@ class OrganizationManagementTests(APITestCase):
                 )
                 self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
                 self.assertIn('logo_file', bad_res.data)
+
+
+class AdvancedQueueManagementTests(APITestCase):
+    def setUp(self):
+        self.register_url = reverse('auth-register')
+        self.login_url = reverse('auth-login')
+        self.counter_list_url = reverse('counter-list-create')
+        self.staff_list_url = reverse('staff-list-create')
+        self.queue_list_url = reverse('queue-list-create')
+
+        owner_a_res = self.client.post(
+            self.register_url,
+            {
+                'full_name': 'Owner Alpha',
+                'email': 'step5a@wkbn.test',
+                'password': 'StrongPassword123!',
+                'organization_name': 'Alpha Medical',
+            },
+            format='json',
+        ).data
+        self.token_a = owner_a_res['token']
+        self.org_a_id = owner_a_res['organizations'][0]['id']
+
+        owner_b_res = self.client.post(
+            self.register_url,
+            {
+                'full_name': 'Owner Beta',
+                'email': 'step5b@wkbn.test',
+                'password': 'StrongPassword123!',
+                'organization_name': 'Beta Services',
+            },
+            format='json',
+        ).data
+        self.token_b = owner_b_res['token']
+        self.org_b_id = owner_b_res['organizations'][0]['id']
+
+    def test_counter_crud_and_safe_deletion(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        create_res = self.client.post(
+            self.counter_list_url,
+            {
+                'organization': self.org_a_id,
+                'name': 'Counter 1',
+                'description': 'Primary triage desk',
+                'is_active': True,
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        counter_id = create_res.data['id']
+
+        edit_res = self.client.patch(
+            reverse('counter-detail', kwargs={'pk': counter_id}),
+            {'name': 'Counter 1A', 'is_active': False},
+            format='json',
+        )
+        self.assertEqual(edit_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(edit_res.data['name'], 'Counter 1A')
+        self.assertFalse(edit_res.data['is_active'])
+
+        # Reactivate and attach a queue with an active waiting token
+        self.client.patch(
+            reverse('counter-detail', kwargs={'pk': counter_id}),
+            {'is_active': True},
+            format='json',
+        )
+        queue_res = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'counter': counter_id,
+                'name': 'Triage Queue',
+                'code_prefix': 'TRG',
+            },
+            format='json',
+        )
+        queue_id = queue_res.data['id']
+
+        join_res = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Patient One'},
+            format='json',
+        )
+        token_id = join_res.data['id']
+
+        # Safe deletion blocked while active token exists
+        blocked_del = self.client.delete(
+            reverse('counter-detail', kwargs={'pk': counter_id})
+        )
+        self.assertEqual(blocked_del.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Call & complete the token, then counter deletion succeeds
+        self.client.post(reverse('queue-call-next', kwargs={'pk': queue_id}))
+        self.client.post(reverse('token-complete', kwargs={'pk': token_id}))
+        allowed_del = self.client.delete(
+            reverse('counter-detail', kwargs={'pk': counter_id})
+        )
+        self.assertEqual(allowed_del.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_counter_cross_organization_access_rejected(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_b}')
+        counter_b = self.client.post(
+            self.counter_list_url,
+            {'organization': self.org_b_id, 'name': 'Beta Counter'},
+            format='json',
+        ).data
+        counter_b_id = counter_b['id']
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        self.assertEqual(
+            self.client.post(
+                self.counter_list_url,
+                {'organization': self.org_b_id, 'name': 'Intruder Counter'},
+                format='json',
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.get(
+                f'{self.counter_list_url}?organization={self.org_b_id}'
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.patch(
+                reverse('counter-detail', kwargs={'pk': counter_b_id}),
+                {'name': 'Hijacked'},
+                format='json',
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_queue_configuration_pause_resume_and_capacity(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        queue_res = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'name': 'Express Billing',
+                'code_prefix': 'EXP',
+                'max_capacity': 2,
+                'avg_service_minutes': 6,
+            },
+            format='json',
+        )
+        self.assertEqual(queue_res.status_code, status.HTTP_201_CREATED)
+        queue_id = queue_res.data['id']
+
+        # Reconfigure queue name & prefix
+        patch_res = self.client.patch(
+            reverse('queue-detail', kwargs={'pk': queue_id}),
+            {'name': 'VIP Billing', 'code_prefix': 'VIP', 'avg_service_minutes': 4},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['code_prefix'], 'VIP')
+
+        # Pause blocks joining
+        pause_res = self.client.post(
+            reverse('queue-pause', kwargs={'pk': queue_id})
+        )
+        self.assertEqual(pause_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(pause_res.data['status'], 'PAUSED')
+
+        paused_join = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Blocked User'},
+            format='json',
+        )
+        self.assertEqual(paused_join.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Resume enables joining up to max_capacity=2
+        resume_res = self.client.post(
+            reverse('queue-resume', kwargs={'pk': queue_id})
+        )
+        self.assertEqual(resume_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(resume_res.data['status'], 'OPEN')
+
+        t1 = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Guest 1'},
+            format='json',
+        )
+        t2 = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Guest 2'},
+            format='json',
+        )
+        self.assertEqual(t1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(t1.data['token_code'], 'VIP-001')
+        self.assertEqual(t2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(t2.data['token_code'], 'VIP-002')
+
+        # 3rd waiting token exceeds max_capacity=2
+        t3_rejected = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Guest 3'},
+            format='json',
+        )
+        self.assertEqual(t3_rejected.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Calling next frees a waiting slot
+        self.client.post(reverse('queue-call-next', kwargs={'pk': queue_id}))
+        t3_accepted = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Guest 3'},
+            format='json',
+        )
+        self.assertEqual(t3_accepted.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(t3_accepted.data['token_code'], 'VIP-003')
+
+        # Deactivating queue blocks new joins
+        self.client.patch(
+            reverse('queue-detail', kwargs={'pk': queue_id}),
+            {'is_active': False},
+            format='json',
+        )
+        inactive_join = self.client.post(
+            reverse('queue-join', kwargs={'pk': queue_id}),
+            {'customer_name': 'Guest 4'},
+            format='json',
+        )
+        self.assertEqual(inactive_join.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_token_lifecycle_skip_recall_complete_and_invalid_transitions(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        queue_id = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'name': 'OPD Desk',
+                'code_prefix': 'OPD',
+                'avg_service_minutes': 5,
+            },
+            format='json',
+        ).data['id']
+
+        join_url = reverse('queue-join', kwargs={'pk': queue_id})
+        t1 = self.client.post(
+            join_url,
+            {'customer_name': 'Alice', 'customer_phone': '9876543210'},
+            format='json',
+        ).data
+        t2 = self.client.post(join_url, {'customer_name': 'Bob'}, format='json').data
+        t3 = self.client.post(join_url, {'customer_name': 'Cara'}, format='json').data
+
+        # Initial ETA for Cara: 2 ahead (Alice, Bob) * 5m = 10m
+        self.assertEqual(t3['tracking']['position_ahead'], 2)
+        self.assertEqual(t3['tracking']['estimated_wait_minutes'], 10)
+        self.assertTrue(t3['tracking']['is_estimate_approximate'])
+
+        # Cannot complete a WAITING token
+        bad_complete = self.client.post(
+            reverse('token-complete', kwargs={'pk': t1['id']})
+        )
+        self.assertEqual(bad_complete.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Call Alice (OPD-001 -> SERVING)
+        call_1 = self.client.post(reverse('queue-call-next', kwargs={'pk': queue_id}))
+        self.assertEqual(call_1.data['serving_token']['token_code'], 'OPD-001')
+
+        # Skip Alice (SERVING -> SKIPPED)
+        skip_1 = self.client.post(reverse('token-skip', kwargs={'pk': t1['id']}))
+        self.assertEqual(skip_1.status_code, status.HTTP_200_OK)
+        self.assertEqual(skip_1.data['token']['status'], 'SKIPPED')
+        self.assertIsNotNone(skip_1.data['token']['skipped_at'])
+
+        # Cara's ETA updates after Alice skipped (only Bob ahead = 1 * 5m = 5m)
+        cara_track = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': t3['token_code']})
+        )
+        self.assertEqual(cara_track.data['tracking']['position_ahead'], 1)
+        self.assertEqual(cara_track.data['tracking']['estimated_wait_minutes'], 5)
+
+        # Cannot skip an already SKIPPED token
+        dup_skip = self.client.post(reverse('token-skip', kwargs={'pk': t1['id']}))
+        self.assertEqual(dup_skip.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Recall Alice while nobody is SERVING -> SERVING again with called_count=2
+        recall_1 = self.client.post(reverse('token-recall', kwargs={'pk': t1['id']}))
+        self.assertEqual(recall_1.status_code, status.HTTP_200_OK)
+        self.assertEqual(recall_1.data['token']['status'], 'SERVING')
+        self.assertEqual(recall_1.data['token']['called_count'], 2)
+        self.assertIsNotNone(recall_1.data['token']['recalled_at'])
+
+        # Call Bob while Alice is serving -> Bob becomes SERVING and Alice COMPLETED
+        # First skip Bob's upcoming turn or complete Alice directly
+        complete_1 = self.client.post(
+            reverse('token-complete', kwargs={'pk': t1['id']})
+        )
+        self.assertEqual(complete_1.status_code, status.HTTP_200_OK)
+        self.assertEqual(complete_1.data['token']['status'], 'COMPLETED')
+
+        # Cannot recall a COMPLETED token
+        bad_recall = self.client.post(reverse('token-recall', kwargs={'pk': t1['id']}))
+        self.assertEqual(bad_recall.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Call Bob (SERVING), skip Cara, verify recalling Cara while Bob is SERVING is blocked
+        self.client.post(reverse('queue-call-next', kwargs={'pk': queue_id}))
+        self.client.post(reverse('token-skip', kwargs={'pk': t3['id']}))
+        blocked_recall = self.client.post(
+            reverse('token-recall', kwargs={'pk': t3['id']})
+        )
+        self.assertEqual(blocked_recall.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Verify history recorded on Alice (JOINED -> CALLED -> SKIPPED -> RECALLED -> COMPLETED)
+        alice_track = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': t1['token_code']})
+        )
+        actions = [h['action'] for h in alice_track.data['history']]
+        self.assertEqual(
+            actions,
+            ['JOINED', 'CALLED', 'SKIPPED', 'RECALLED', 'COMPLETED'],
+        )
+
+        # Public tracking strips private customer_phone for unauthenticated clients
+        self.client.credentials()
+        public_track = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': t1['token_code']})
+        )
+        self.assertEqual(public_track.status_code, status.HTTP_200_OK)
+        self.assertNotIn('customer_phone', public_track.data)
+
+    def test_estimated_wait_time_accounts_for_active_counters(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        # Create 2 active counters in Org A
+        self.client.post(
+            self.counter_list_url,
+            {'organization': self.org_a_id, 'name': 'Desk 1', 'is_active': True},
+            format='json',
+        )
+        self.client.post(
+            self.counter_list_url,
+            {'organization': self.org_a_id, 'name': 'Desk 2', 'is_active': True},
+            format='json',
+        )
+        # Pool queue (counter=None) uses all active org counters (2)
+        queue_id = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'name': 'Multi-Counter Pool',
+                'code_prefix': 'POL',
+                'avg_service_minutes': 6,
+            },
+            format='json',
+        ).data['id']
+
+        join_url = reverse('queue-join', kwargs={'pk': queue_id})
+        self.client.post(join_url, {'customer_name': 'P1'}, format='json')
+        self.client.post(join_url, {'customer_name': 'P2'}, format='json')
+        p3 = self.client.post(join_url, {'customer_name': 'P3'}, format='json').data
+
+        # 2 ahead * 6 min / 2 active counters = 6 min
+        self.assertEqual(p3['tracking']['active_counters_count'], 2)
+        self.assertEqual(p3['tracking']['estimated_wait_minutes'], 6)
+
+    def test_staff_assignment_and_permissions(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        c1 = self.client.post(
+            self.counter_list_url,
+            {'organization': self.org_a_id, 'name': 'Assigned Counter'},
+            format='json',
+        ).data
+        c2 = self.client.post(
+            self.counter_list_url,
+            {'organization': self.org_a_id, 'name': 'Restricted Counter'},
+            format='json',
+        ).data
+
+        q1 = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'counter': c1['id'],
+                'name': 'Queue One',
+                'code_prefix': 'Q1',
+            },
+            format='json',
+        ).data
+        q2 = self.client.post(
+            self.queue_list_url,
+            {
+                'organization': self.org_a_id,
+                'counter': c2['id'],
+                'name': 'Queue Two',
+                'code_prefix': 'Q2',
+            },
+            format='json',
+        ).data
+
+        # Owner creates counter staff member assigned ONLY to Counter 1
+        staff_res = self.client.post(
+            self.staff_list_url,
+            {
+                'organization': self.org_a_id,
+                'full_name': 'Staff Priya',
+                'email': 'priya.staff@wkbn.test',
+                'password': 'StaffPassword123!',
+                'role': 'COUNTER_STAFF',
+                'counters': [c1['id']],
+            },
+            format='json',
+        )
+        self.assertEqual(staff_res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(staff_res.data['has_account'])
+
+        # Owner B cannot see Owner A's staff
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_b}')
+        self.assertEqual(
+            self.client.get(
+                f'{self.staff_list_url}?organization={self.org_a_id}'
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(len(self.client.get(self.staff_list_url).data), 0)
+
+        # Customer joins Queue One & Queue Two
+        self.client.credentials()
+        self.client.post(
+            reverse('queue-join', kwargs={'pk': q1['id']}),
+            {'customer_name': 'Walkin 1'},
+            format='json',
+        )
+        self.client.post(
+            reverse('queue-join', kwargs={'pk': q2['id']}),
+            {'customer_name': 'Walkin 2'},
+            format='json',
+        )
+
+        # Staff Priya logs in
+        login_res = self.client.post(
+            self.login_url,
+            {'email': 'priya.staff@wkbn.test', 'password': 'StaffPassword123!'},
+            format='json',
+        )
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        staff_token = login_res.data['token']
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {staff_token}')
+
+        # Priya CAN operate Queue One (assigned counter)
+        call_q1 = self.client.post(
+            reverse('queue-call-next', kwargs={'pk': q1['id']})
+        )
+        self.assertEqual(call_q1.status_code, status.HTTP_200_OK)
+        self.assertEqual(call_q1.data['serving_token']['token_code'], 'Q1-001')
+
+        # Priya CANNOT operate Queue Two (unassigned counter -> 403)
+        call_q2 = self.client.post(
+            reverse('queue-call-next', kwargs={'pk': q2['id']})
+        )
+        self.assertEqual(call_q2.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Priya CANNOT manage staff or create counters or edit org settings
+        self.assertEqual(
+            self.client.post(
+                self.counter_list_url,
+                {'organization': self.org_a_id, 'name': 'Unauthorized'},
+                format='json',
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.patch(
+                reverse('organization-detail', kwargs={'pk': self.org_a_id}),
+                {'name': 'Tampered'},
+                format='json',
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+
+class SimultaneousCallNextTests(TransactionTestCase):
+    def test_simultaneous_call_next_never_serves_same_token(self):
+        owner = User.objects.create_user(
+            username='concurrent@wkbn.test',
+            email='concurrent@wkbn.test',
+            password='StrongPassword123!',
+        )
+        token_obj, _ = Token.objects.get_or_create(user=owner)
+        org = Organization.objects.create(owner=owner, name='Concurrent Clinic')
+        queue = Queue.objects.create(
+            organization=org,
+            name='Parallel Desk',
+            code_prefix='CON',
+        )
+        t1 = QueueToken.objects.create(
+            queue=queue,
+            token_number=1,
+            token_code='CON-001',
+            customer_name='User 1',
+        )
+
+        url = reverse('queue-call-next', kwargs={'pk': queue.pk})
+
+        def fire_call():
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION=f'Token {token_obj.key}')
+            try:
+                return client.post(url)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(fire_call)
+            f2 = pool.submit(fire_call)
+            results = []
+            for fut in (f1, f2):
+                try:
+                    results.append(fut.result())
+                except Exception as exc:
+                    results.append(exc)
+
+        t1.refresh_from_db()
+        # Exactly one call should have claimed CON-001 (called_count == 1)
+        served_codes = [
+            r.data['serving_token']['token_code']
+            for r in results
+            if hasattr(r, 'data') and r.data.get('serving_token')
+        ]
+        self.assertLessEqual(len(served_codes), 1)
+        self.assertEqual(t1.called_count, 1)

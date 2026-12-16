@@ -6,7 +6,7 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework import serializers
 
-from .models import Organization, UserProfile
+from .models import Organization, StaffMember, UserProfile
 
 User = get_user_model()
 
@@ -89,6 +89,12 @@ class RegisterSerializer(serializers.Serializer):
                 user=user,
                 full_name=full_name,
             )
+            # Link any pending staff invitations matching this email
+            StaffMember.objects.filter(
+                email__iexact=email,
+                user__isnull=True,
+            ).update(user=user)
+
             resolved_org_name = (
                 org_name
                 or (f"{full_name}'s Organization" if full_name else 'My Organization')

@@ -67,6 +67,79 @@ class Organization(models.Model):
         return self.name
 
 
+class ServiceCounter(models.Model):
+    """A physical or virtual service counter owned by an organization."""
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='counters',
+    )
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.organization.name} - {self.name}'
+
+
+class StaffMember(models.Model):
+    """Staff member belonging to an organization and assigned to counters."""
+
+    class Role(models.TextChoices):
+        MANAGER = 'MANAGER', 'Queue Manager'
+        COUNTER_STAFF = 'COUNTER_STAFF', 'Counter Staff'
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='staff_members',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='staff_assignments',
+        null=True,
+        blank=True,
+    )
+    full_name = models.CharField(max_length=150)
+    email = models.EmailField(max_length=150)
+    role = models.CharField(
+        max_length=24,
+        choices=Role.choices,
+        default=Role.COUNTER_STAFF,
+    )
+    counters = models.ManyToManyField(
+        ServiceCounter,
+        related_name='assigned_staff',
+        blank=True,
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['full_name', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'email'],
+                name='unique_staff_email_per_org',
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').strip().lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f'{self.full_name} ({self.organization.name})'
+
+
 class Queue(models.Model):
     """A virtual service queue managed by an organization."""
 
@@ -82,6 +155,13 @@ class Queue(models.Model):
         null=True,
         blank=True,
     )
+    counter = models.ForeignKey(
+        ServiceCounter,
+        on_delete=models.SET_NULL,
+        related_name='queues',
+        null=True,
+        blank=True,
+    )
     name = models.CharField(max_length=120)
     code_prefix = models.CharField(max_length=8, default='Q')
     description = models.TextField(blank=True)
@@ -90,10 +170,13 @@ class Queue(models.Model):
         choices=Status.choices,
         default=Status.OPEN,
     )
+    is_active = models.BooleanField(default=True)
+    max_capacity = models.PositiveIntegerField(null=True, blank=True)
     avg_service_minutes = models.PositiveIntegerField(default=5)
     current_token_number = models.PositiveIntegerField(default=0)
     next_token_number = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['created_at', 'id']
@@ -116,6 +199,7 @@ class QueueToken(models.Model):
     class Status(models.TextChoices):
         WAITING = 'WAITING', 'Waiting'
         SERVING = 'SERVING', 'Serving'
+        SKIPPED = 'SKIPPED', 'Skipped'
         COMPLETED = 'COMPLETED', 'Completed'
         CANCELLED = 'CANCELLED', 'Cancelled'
         NO_SHOW = 'NO_SHOW', 'No Show'
@@ -124,6 +208,13 @@ class QueueToken(models.Model):
         Queue,
         on_delete=models.CASCADE,
         related_name='tokens',
+    )
+    served_by_counter = models.ForeignKey(
+        ServiceCounter,
+        on_delete=models.SET_NULL,
+        related_name='served_tokens',
+        null=True,
+        blank=True,
     )
     token_number = models.PositiveIntegerField()
     token_code = models.CharField(max_length=24, db_index=True)
@@ -134,8 +225,11 @@ class QueueToken(models.Model):
         choices=Status.choices,
         default=Status.WAITING,
     )
+    called_count = models.PositiveIntegerField(default=0)
     joined_at = models.DateTimeField(auto_now_add=True)
     served_at = models.DateTimeField(null=True, blank=True)
+    skipped_at = models.DateTimeField(null=True, blank=True)
+    recalled_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
@@ -149,3 +243,43 @@ class QueueToken(models.Model):
 
     def __str__(self) -> str:
         return f'{self.token_code} ({self.customer_name}) - {self.status}'
+
+
+class TokenHistory(models.Model):
+    """Audit log of every status transition for a queue token."""
+
+    class Action(models.TextChoices):
+        JOINED = 'JOINED', 'Joined Queue'
+        CALLED = 'CALLED', 'Called to Counter'
+        SKIPPED = 'SKIPPED', 'Skipped'
+        RECALLED = 'RECALLED', 'Recalled'
+        COMPLETED = 'COMPLETED', 'Completed'
+
+    token = models.ForeignKey(
+        QueueToken,
+        on_delete=models.CASCADE,
+        related_name='history',
+    )
+    counter = models.ForeignKey(
+        ServiceCounter,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    action = models.CharField(max_length=24, choices=Action.choices)
+    from_status = models.CharField(max_length=16, blank=True)
+    to_status = models.CharField(max_length=16)
+    note = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.token.token_code}: {self.action} ({self.from_status} -> {self.to_status})'

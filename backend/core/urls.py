@@ -5,12 +5,21 @@ from django.urls import path
 from .auth_views import CurrentUserView, LoginView, LogoutView, RegisterView
 from .views import (
     CallNextTokenView,
+    CompleteTokenView,
     HealthCheckView,
     JoinQueueView,
     OrganizationDetailView,
     OrganizationListCreateView,
     QueueDetailView,
     QueueListCreateView,
+    QueuePauseView,
+    QueueResumeView,
+    RecallTokenView,
+    ServiceCounterDetailView,
+    ServiceCounterListCreateView,
+    SkipTokenView,
+    StaffMemberDetailView,
+    StaffMemberListCreateView,
     TokenTrackingView,
 )
 
@@ -30,13 +39,50 @@ urlpatterns = [
         OrganizationDetailView.as_view(),
         name='organization-detail',
     ),
+    path(
+        'counters/',
+        ServiceCounterListCreateView.as_view(),
+        name='counter-list-create',
+    ),
+    path(
+        'counters/<int:pk>/',
+        ServiceCounterDetailView.as_view(),
+        name='counter-detail',
+    ),
+    path(
+        'staff/',
+        StaffMemberListCreateView.as_view(),
+        name='staff-list-create',
+    ),
+    path(
+        'staff/<int:pk>/',
+        StaffMemberDetailView.as_view(),
+        name='staff-detail',
+    ),
     path('queues/', QueueListCreateView.as_view(), name='queue-list-create'),
     path('queues/<int:pk>/', QueueDetailView.as_view(), name='queue-detail'),
+    path('queues/<int:pk>/pause/', QueuePauseView.as_view(), name='queue-pause'),
+    path('queues/<int:pk>/resume/', QueueResumeView.as_view(), name='queue-resume'),
     path('queues/<int:pk>/join/', JoinQueueView.as_view(), name='queue-join'),
     path(
         'queues/<int:pk>/call-next/',
         CallNextTokenView.as_view(),
         name='queue-call-next',
+    ),
+    path(
+        'tokens/<int:pk>/skip/',
+        SkipTokenView.as_view(),
+        name='token-skip',
+    ),
+    path(
+        'tokens/<int:pk>/recall/',
+        RecallTokenView.as_view(),
+        name='token-recall',
+    ),
+    path(
+        'tokens/<int:pk>/complete/',
+        CompleteTokenView.as_view(),
+        name='token-complete',
     ),
     path(
         'tokens/<str:identifier>/',

@@ -111,20 +111,88 @@ export const apiClient = {
         ? `/api/queues/?organization=${encodeURIComponent(organizationId)}`
         : '/api/queues/'
     ),
+  getQueueDetail: (queueId) => request(`/api/queues/${queueId}/`),
   createQueue: (payload) =>
     request('/api/queues/', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  updateQueue: (queueId, payload) =>
+    request(`/api/queues/${queueId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  pauseQueue: (queueId) =>
+    request(`/api/queues/${queueId}/pause/`, {
+      method: 'POST',
+    }),
+  resumeQueue: (queueId) =>
+    request(`/api/queues/${queueId}/resume/`, {
+      method: 'POST',
     }),
   joinQueue: (queueId, payload) =>
     request(`/api/queues/${queueId}/join/`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  callNextToken: (queueId) =>
+  callNextToken: (queueId, counterId = null) =>
     request(`/api/queues/${queueId}/call-next/`, {
+      method: 'POST',
+      body: JSON.stringify(counterId ? { counter_id: counterId } : {}),
+    }),
+  skipToken: (tokenId) =>
+    request(`/api/tokens/${tokenId}/skip/`, {
+      method: 'POST',
+    }),
+  recallToken: (tokenId, counterId = null) =>
+    request(`/api/tokens/${tokenId}/recall/`, {
+      method: 'POST',
+      body: JSON.stringify(counterId ? { counter_id: counterId } : {}),
+    }),
+  completeToken: (tokenId) =>
+    request(`/api/tokens/${tokenId}/complete/`, {
       method: 'POST',
     }),
   trackToken: (identifier) =>
     request(`/api/tokens/${encodeURIComponent(identifier)}/`),
+  getCounters: (organizationId = null) =>
+    request(
+      organizationId
+        ? `/api/counters/?organization=${encodeURIComponent(organizationId)}`
+        : '/api/counters/'
+    ),
+  createCounter: (payload) =>
+    request('/api/counters/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCounter: (counterId, payload) =>
+    request(`/api/counters/${counterId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteCounter: (counterId) =>
+    request(`/api/counters/${counterId}/`, {
+      method: 'DELETE',
+    }),
+  getStaff: (organizationId = null) =>
+    request(
+      organizationId
+        ? `/api/staff/?organization=${encodeURIComponent(organizationId)}`
+        : '/api/staff/'
+    ),
+  createStaff: (payload) =>
+    request('/api/staff/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateStaff: (staffId, payload) =>
+    request(`/api/staff/${staffId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteStaff: (staffId) =>
+    request(`/api/staff/${staffId}/`, {
+      method: 'DELETE',
+    }),
 }

@@ -2,10 +2,12 @@ import { useMemo, useState } from 'react'
 import { apiClient } from '../api/client'
 import { BrandLogo } from './BrandLogo'
 import { BusinessOnboarding } from './BusinessOnboarding'
+import { CounterManagement } from './CounterManagement'
 import { OrganizationDashboard } from './OrganizationDashboard'
 import { OrganizationLogo } from './OrganizationLogo'
 import { OrganizationProfileForm } from './OrganizationProfileForm'
 import { OrganizationSettings } from './OrganizationSettings'
+import { StaffManagement } from './StaffManagement'
 
 export function QueueWorkspace({
   user,
@@ -16,7 +18,12 @@ export function QueueWorkspace({
   onOrganizationUpdated,
   health,
   queues,
+  counters,
+  staffMembers,
+  selectedQueueDetail,
   loadingQueues,
+  loadingCounters,
+  loadingStaff,
   selectedQueueId,
   setSelectedQueueId,
   loggingOut,
@@ -37,7 +44,20 @@ export function QueueWorkspace({
   const [queueName, setQueueName] = useState('')
   const [codePrefix, setCodePrefix] = useState('WKBN')
   const [avgMinutes, setAvgMinutes] = useState('')
+  const [maxCapacity, setMaxCapacity] = useState('')
+  const [queueCounterId, setQueueCounterId] = useState('')
   const [creatingQueue, setCreatingQueue] = useState(false)
+
+  const [editingQueueId, setEditingQueueId] = useState(null)
+  const [editQueueName, setEditQueueName] = useState('')
+  const [editQueuePrefix, setEditQueuePrefix] = useState('')
+  const [editQueueAvg, setEditQueueAvg] = useState('5')
+  const [editQueueCapacity, setEditQueueCapacity] = useState('')
+  const [editQueueCounterId, setEditQueueCounterId] = useState('')
+  const [editQueueActive, setEditQueueActive] = useState(true)
+  const [savingQueueId, setSavingQueueId] = useState(null)
+
+  const [operatingTokenId, setOperatingTokenId] = useState(null)
 
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
@@ -46,6 +66,10 @@ export function QueueWorkspace({
   const [activeToken, setActiveToken] = useState(null)
   const [lookupCode, setLookupCode] = useState('')
   const [trackingLoading, setTrackingLoading] = useState(false)
+
+  const isOwner = activeOrganization?.access_role === 'OWNER'
+  const canManageQueues =
+    isOwner || activeOrganization?.access_role === 'MANAGER'
 
   const selectedQueue = useMemo(
     () => queues.find((q) => q.id === selectedQueueId) || null,
@@ -75,6 +99,7 @@ export function QueueWorkspace({
     setActiveToken(null)
     setLookupCode('')
     setShowCreateQueue(false)
+    setEditingQueueId(null)
     await onSelectOrganization(Number(nextOrgId))
     if (activeTab === 'onboarding') {
       setActiveTab('dashboard')
@@ -89,25 +114,113 @@ export function QueueWorkspace({
     setApiError('')
     setNotice('')
     try {
-      const created = await apiClient.createQueue({
+      const payload = {
         organization: activeOrganization.id,
         name: queueName.trim(),
         code_prefix: codePrefix.trim() || 'Q',
         avg_service_minutes:
           Number(avgMinutes || defaultAvgPlaceholder) || 5,
-      })
+      }
+      if (maxCapacity.trim()) {
+        payload.max_capacity = Number(maxCapacity)
+      }
+      if (queueCounterId) {
+        payload.counter = Number(queueCounterId)
+      }
+
+      const created = await apiClient.createQueue(payload)
       setSelectedQueueId(created.id)
       setQueueName('')
       setAvgMinutes('')
+      setMaxCapacity('')
+      setQueueCounterId('')
       setShowCreateQueue(false)
       setNotice(
         `Queue "${created.name}" created under ${created.organization_name}.`
       )
-      await onReload()
+      await onReload(created.id)
     } catch (err) {
       handleApiFailure(err)
     } finally {
       setCreatingQueue(false)
+    }
+  }
+
+  function startEditQueue(queue) {
+    setEditingQueueId(queue.id)
+    setEditQueueName(queue.name)
+    setEditQueuePrefix(queue.code_prefix)
+    setEditQueueAvg(String(queue.avg_service_minutes))
+    setEditQueueCapacity(
+      queue.max_capacity !== null && queue.max_capacity !== undefined
+        ? String(queue.max_capacity)
+        : ''
+    )
+    setEditQueueCounterId(queue.counter ? String(queue.counter) : '')
+    setEditQueueActive(Boolean(queue.is_active))
+    setApiError('')
+    setNotice('')
+  }
+
+  async function handleSaveQueueConfig(queueId) {
+    setSavingQueueId(queueId)
+    setApiError('')
+    setNotice('')
+    try {
+      const updated = await apiClient.updateQueue(queueId, {
+        name: editQueueName.trim(),
+        code_prefix: editQueuePrefix.trim(),
+        avg_service_minutes: Number(editQueueAvg) || 5,
+        max_capacity: editQueueCapacity.trim()
+          ? Number(editQueueCapacity)
+          : null,
+        counter: editQueueCounterId ? Number(editQueueCounterId) : null,
+        is_active: editQueueActive,
+      })
+      setEditingQueueId(null)
+      setNotice(`Updated configuration for "${updated.name}".`)
+      await onReload(queueId)
+    } catch (err) {
+      handleApiFailure(err)
+    } finally {
+      setSavingQueueId(null)
+    }
+  }
+
+  async function handlePauseResume(queue) {
+    setSavingQueueId(queue.id)
+    setApiError('')
+    setNotice('')
+    try {
+      const updated =
+        queue.status === 'OPEN'
+          ? await apiClient.pauseQueue(queue.id)
+          : await apiClient.resumeQueue(queue.id)
+      setNotice(`Queue "${updated.name}" is now ${updated.status}.`)
+      await onReload(queue.id)
+    } catch (err) {
+      handleApiFailure(err)
+    } finally {
+      setSavingQueueId(null)
+    }
+  }
+
+  async function handleToggleQueueActive(queue) {
+    setSavingQueueId(queue.id)
+    setApiError('')
+    setNotice('')
+    try {
+      const updated = await apiClient.updateQueue(queue.id, {
+        is_active: !queue.is_active,
+      })
+      setNotice(
+        `Queue "${updated.name}" ${updated.is_active ? 'activated' : 'deactivated'}.`
+      )
+      await onReload(queue.id)
+    } catch (err) {
+      handleApiFailure(err)
+    } finally {
+      setSavingQueueId(null)
     }
   }
 
@@ -128,11 +241,22 @@ export function QueueWorkspace({
       setCustomerName('')
       setCustomerPhone('')
       setNotice(`Issued token ${token.token_code} for ${token.customer_name}.`)
-      await onReload()
+      await onReload(selectedQueue.id)
     } catch (err) {
       handleApiFailure(err)
     } finally {
       setJoining(false)
+    }
+  }
+
+  async function refreshTrackedTokenIfPresent(tokenCode = null) {
+    const code = tokenCode || activeToken?.token_code
+    if (!code) return
+    try {
+      const refreshed = await apiClient.trackToken(code)
+      setActiveToken(refreshed)
+    } catch {
+      // Ignore if token no longer tracked
     }
   }
 
@@ -142,13 +266,35 @@ export function QueueWorkspace({
     try {
       const result = await apiClient.callNextToken(queueId)
       setNotice(result.detail)
-      await onReload()
-      if (activeToken) {
-        const refreshed = await apiClient.trackToken(activeToken.token_code)
-        setActiveToken(refreshed)
-      }
+      await onReload(queueId)
+      await refreshTrackedTokenIfPresent()
     } catch (err) {
       handleApiFailure(err)
+    }
+  }
+
+  async function handleTokenAction(actionType, token) {
+    setOperatingTokenId(token.id)
+    setApiError('')
+    setNotice('')
+    try {
+      let res
+      if (actionType === 'skip') {
+        res = await apiClient.skipToken(token.id)
+      } else if (actionType === 'recall') {
+        res = await apiClient.recallToken(token.id)
+      } else if (actionType === 'complete') {
+        res = await apiClient.completeToken(token.id)
+      }
+      if (res?.detail) setNotice(res.detail)
+      await onReload(selectedQueueId)
+      await refreshTrackedTokenIfPresent(
+        activeToken?.id === token.id ? token.token_code : null
+      )
+    } catch (err) {
+      handleApiFailure(err)
+    } finally {
+      setOperatingTokenId(null)
     }
   }
 
@@ -178,6 +324,21 @@ export function QueueWorkspace({
     !activeOrganization || activeTab === 'onboarding'
       ? 'onboarding'
       : activeTab
+
+  const isSelectedDetailReady =
+    Boolean(selectedQueueDetail) &&
+    Boolean(selectedQueue) &&
+    selectedQueueDetail.id === selectedQueue.id
+
+  const detailActiveTokens = isSelectedDetailReady
+    ? selectedQueueDetail.active_tokens || []
+    : []
+  const detailSkippedTokens = isSelectedDetailReady
+    ? selectedQueueDetail.skipped_tokens || []
+    : []
+  const detailCompletedTokens = isSelectedDetailReady
+    ? selectedQueueDetail.recent_completed_tokens || []
+    : []
 
   return (
     <div className="workspace-shell">
@@ -225,7 +386,10 @@ export function QueueWorkspace({
               />
               <div className="switcher-active-meta">
                 <strong>{activeOrganization.name}</strong>
-                <span>{activeOrganization.category}</span>
+                <span>
+                  {activeOrganization.category} &middot;{' '}
+                  {activeOrganization.access_role}
+                </span>
               </div>
             </div>
           ) : (
@@ -259,7 +423,7 @@ export function QueueWorkspace({
           </button>
         </div>
 
-        <div className="sidebar-section-label">Organization Workspace</div>
+        <div className="sidebar-section-label">Queue Operations</div>
         <nav className="sidebar-nav">
           <button
             type="button"
@@ -275,7 +439,7 @@ export function QueueWorkspace({
             onClick={() => handleTabChange('queues')}
             disabled={!activeOrganization}
           >
-            <span>Queue Board &amp; Counters</span>
+            <span>Queue Board &amp; Tokens</span>
             <span className="sidebar-count">{queues.length}</span>
           </button>
           <button
@@ -291,21 +455,47 @@ export function QueueWorkspace({
           </button>
           <button
             type="button"
-            className={`sidebar-nav-btn ${effectiveTab === 'profile' ? 'active' : ''}`}
-            onClick={() => handleTabChange('profile')}
+            className={`sidebar-nav-btn ${effectiveTab === 'counters' ? 'active' : ''}`}
+            onClick={() => handleTabChange('counters')}
             disabled={!activeOrganization}
           >
-            <span>Business Profile</span>
-          </button>
-          <button
-            type="button"
-            className={`sidebar-nav-btn ${effectiveTab === 'settings' ? 'active' : ''}`}
-            onClick={() => handleTabChange('settings')}
-            disabled={!activeOrganization}
-          >
-            <span>Org Settings</span>
+            <span>Service Counters</span>
+            <span className="sidebar-count">{counters.length}</span>
           </button>
         </nav>
+
+        {isOwner && (
+          <>
+            <div className="sidebar-section-label">Organization Admin</div>
+            <nav className="sidebar-nav">
+              <button
+                type="button"
+                className={`sidebar-nav-btn ${effectiveTab === 'staff' ? 'active' : ''}`}
+                onClick={() => handleTabChange('staff')}
+                disabled={!activeOrganization}
+              >
+                <span>Staff Assignment</span>
+                <span className="sidebar-count">{staffMembers.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`sidebar-nav-btn ${effectiveTab === 'profile' ? 'active' : ''}`}
+                onClick={() => handleTabChange('profile')}
+                disabled={!activeOrganization}
+              >
+                <span>Business Profile</span>
+              </button>
+              <button
+                type="button"
+                className={`sidebar-nav-btn ${effectiveTab === 'settings' ? 'active' : ''}`}
+                onClick={() => handleTabChange('settings')}
+                disabled={!activeOrganization}
+              >
+                <span>Org Settings</span>
+              </button>
+            </nav>
+          </>
+        )}
 
         <div className="sidebar-section-label">Account &amp; Site</div>
         <nav className="sidebar-nav">
@@ -334,7 +524,7 @@ export function QueueWorkspace({
               : 'API Offline'}
           </div>
           <p className="sidebar-foot-note">
-            WKBN v{health ? health.version : '0.2.0'} &middot; Multi-Org
+            WKBN v{health ? health.version : '0.3.0'} &middot; Multi-Counter
           </p>
         </div>
       </aside>
@@ -368,7 +558,7 @@ export function QueueWorkspace({
               <p className="workspace-subtitle">
                 Signed in as {user?.full_name || user?.email}
                 {activeOrganization && effectiveTab !== 'onboarding'
-                  ? ` · ${activeOrganization.category}`
+                  ? ` · ${activeOrganization.category} · ${activeOrganization.access_role}`
                   : ''}
               </p>
             </div>
@@ -379,12 +569,12 @@ export function QueueWorkspace({
               <button
                 type="button"
                 className="btn btn-outline-dark"
-                onClick={onReload}
+                onClick={() => onReload(selectedQueueId)}
               >
                 Refresh Data
               </button>
             )}
-            {activeOrganization && (
+            {activeOrganization && canManageQueues && (
               <button
                 type="button"
                 className="btn btn-gradient"
@@ -442,8 +632,26 @@ export function QueueWorkspace({
           <OrganizationDashboard
             organization={activeOrganization}
             queues={queues}
+            counters={counters}
             loadingQueues={loadingQueues}
             onNavigateTab={handleTabChange}
+          />
+        ) : effectiveTab === 'counters' && activeOrganization ? (
+          <CounterManagement
+            organization={activeOrganization}
+            counters={counters}
+            loadingCounters={loadingCounters}
+            onReload={() => onReload(selectedQueueId)}
+            onUnauthorized={onUnauthorized}
+          />
+        ) : effectiveTab === 'staff' && activeOrganization ? (
+          <StaffManagement
+            organization={activeOrganization}
+            counters={counters}
+            staffMembers={staffMembers}
+            loadingStaff={loadingStaff}
+            onReload={() => onReload(selectedQueueId)}
+            onUnauthorized={onUnauthorized}
           />
         ) : effectiveTab === 'profile' && activeOrganization ? (
           <OrganizationProfileForm
@@ -488,32 +696,56 @@ export function QueueWorkspace({
                       Queues — {activeOrganization?.name}
                     </h2>
                     <p className="dark-card-subtitle">
-                      Queues shown are isolated to the selected organization.
+                      Wait times are approximate estimates based on queue pace
+                      and active counters.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-outline-dark btn-sm"
-                    onClick={() => setShowCreateQueue((prev) => !prev)}
-                  >
-                    {showCreateQueue ? 'Close Form' : '+ Add Queue'}
-                  </button>
+                  {canManageQueues && (
+                    <button
+                      type="button"
+                      className="btn btn-outline-dark btn-sm"
+                      onClick={() => setShowCreateQueue((prev) => !prev)}
+                    >
+                      {showCreateQueue ? 'Close Form' : '+ Add Queue'}
+                    </button>
+                  )}
                 </div>
 
-                {showCreateQueue && (
+                {showCreateQueue && canManageQueues && (
                   <form className="dark-form-panel" onSubmit={handleCreateQueue}>
-                    <div className="dark-field">
-                      <label htmlFor="ws-queue-name">Queue Name</label>
-                      <input
-                        id="ws-queue-name"
-                        type="text"
-                        placeholder="e.g., General Consultation Desk"
-                        value={queueName}
-                        onChange={(e) => setQueueName(e.target.value)}
-                        required
-                      />
-                    </div>
                     <div className="dark-form-row">
+                      <div className="dark-field">
+                        <label htmlFor="ws-queue-name">Queue Name *</label>
+                        <input
+                          id="ws-queue-name"
+                          type="text"
+                          placeholder="e.g., General Consultation Desk"
+                          value={queueName}
+                          onChange={(e) => setQueueName(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="dark-field">
+                        <label htmlFor="ws-queue-counter">
+                          Service Counter (optional)
+                        </label>
+                        <select
+                          id="ws-queue-counter"
+                          value={queueCounterId}
+                          onChange={(e) => setQueueCounterId(e.target.value)}
+                        >
+                          <option value="">All Active Org Counters</option>
+                          {counters.map((counter) => (
+                            <option key={counter.id} value={counter.id}>
+                              {counter.name}
+                              {counter.is_active ? '' : ' (Inactive)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="dark-form-row-3">
                       <div className="dark-field">
                         <label htmlFor="ws-code-prefix">Token Prefix</label>
                         <input
@@ -527,7 +759,7 @@ export function QueueWorkspace({
                       </div>
                       <div className="dark-field">
                         <label htmlFor="ws-avg-minutes">
-                          Avg. Service Time (min)
+                          Avg. Service (min)
                         </label>
                         <input
                           id="ws-avg-minutes"
@@ -539,7 +771,21 @@ export function QueueWorkspace({
                           onChange={(e) => setAvgMinutes(e.target.value)}
                         />
                       </div>
+                      <div className="dark-field">
+                        <label htmlFor="ws-max-capacity">
+                          Max Capacity (opt.)
+                        </label>
+                        <input
+                          id="ws-max-capacity"
+                          type="number"
+                          min={1}
+                          placeholder="Unlimited"
+                          value={maxCapacity}
+                          onChange={(e) => setMaxCapacity(e.target.value)}
+                        />
+                      </div>
                     </div>
+
                     <button
                       type="submit"
                       className="btn btn-gradient"
@@ -555,8 +801,7 @@ export function QueueWorkspace({
                 ) : queues.length === 0 ? (
                   <div className="dark-empty-state">
                     No queues created for{' '}
-                    <strong>{activeOrganization?.name}</strong> yet. Click{' '}
-                    <strong>+ New Queue</strong> to create one.
+                    <strong>{activeOrganization?.name}</strong> yet.
                   </div>
                 ) : (
                   <div className="dark-queue-list">
@@ -571,18 +816,24 @@ export function QueueWorkspace({
                           <div>
                             <h3 className="dark-queue-name">{queue.name}</h3>
                             <p className="dark-queue-meta">
-                              {queue.organization_name} &middot; Prefix{' '}
-                              <code>{queue.code_prefix}</code>
+                              Prefix <code>{queue.code_prefix}</code> &middot;{' '}
+                              {queue.counter_name || 'All Active Counters'}{' '}
+                              &middot; Avg {queue.avg_service_minutes}m
                             </p>
                           </div>
-                          <span
-                            className={`status-chip ${queue.status.toLowerCase()}`}
-                          >
-                            {queue.status}
-                          </span>
+                          <div className="org-badges-row" style={{ marginBottom: 0 }}>
+                            {!queue.is_active && (
+                              <span className="status-chip closed">Inactive</span>
+                            )}
+                            <span
+                              className={`status-chip ${queue.status.toLowerCase()}`}
+                            >
+                              {queue.status}
+                            </span>
+                          </div>
                         </div>
 
-                        <div className="dark-queue-metrics">
+                        <div className="dark-queue-metrics dark-queue-metrics-4">
                           <div>
                             <span className="metric-k">Now Serving</span>
                             <strong className="metric-v">
@@ -593,39 +844,307 @@ export function QueueWorkspace({
                             <span className="metric-k">Waiting</span>
                             <strong className="metric-v">
                               {queue.waiting_count}
+                              {queue.max_capacity ? `/${queue.max_capacity}` : ''}
                             </strong>
                           </div>
                           <div>
-                            <span className="metric-k">Est. Wait</span>
+                            <span className="metric-k">Skipped</span>
                             <strong className="metric-v">
-                              {queue.estimated_wait_minutes}m
+                              {queue.skipped_count ?? 0}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="metric-k">Approx. Wait</span>
+                            <strong className="metric-v">
+                              ~{queue.estimated_wait_minutes}m
                             </strong>
                           </div>
                         </div>
 
-                        <div className="dark-queue-actions">
-                          <button
-                            type="button"
-                            className="btn btn-gradient btn-sm"
-                            onClick={() => {
-                              setSelectedQueueId(queue.id)
-                              setActiveTab('tracker')
-                            }}
-                          >
-                            {queue.id === selectedQueueId
-                              ? 'Selected for Join'
-                              : 'Select Queue'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline-dark btn-sm"
-                            onClick={() => handleCallNext(queue.id)}
-                          >
-                            Call Next Token
-                          </button>
-                        </div>
+                        {editingQueueId === queue.id ? (
+                          <div className="dark-form-panel" style={{ marginBottom: 0 }}>
+                            <div className="dark-form-row">
+                              <div className="dark-field">
+                                <label htmlFor={`eq-name-${queue.id}`}>
+                                  Queue Name
+                                </label>
+                                <input
+                                  id={`eq-name-${queue.id}`}
+                                  type="text"
+                                  value={editQueueName}
+                                  onChange={(e) =>
+                                    setEditQueueName(e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="dark-field">
+                                <label htmlFor={`eq-counter-${queue.id}`}>
+                                  Counter
+                                </label>
+                                <select
+                                  id={`eq-counter-${queue.id}`}
+                                  value={editQueueCounterId}
+                                  onChange={(e) =>
+                                    setEditQueueCounterId(e.target.value)
+                                  }
+                                >
+                                  <option value="">
+                                    All Active Org Counters
+                                  </option>
+                                  {counters.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                            <div className="dark-form-row-3">
+                              <div className="dark-field">
+                                <label htmlFor={`eq-prefix-${queue.id}`}>
+                                  Prefix
+                                </label>
+                                <input
+                                  id={`eq-prefix-${queue.id}`}
+                                  type="text"
+                                  maxLength={8}
+                                  value={editQueuePrefix}
+                                  onChange={(e) =>
+                                    setEditQueuePrefix(e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="dark-field">
+                                <label htmlFor={`eq-avg-${queue.id}`}>
+                                  Avg (min)
+                                </label>
+                                <input
+                                  id={`eq-avg-${queue.id}`}
+                                  type="number"
+                                  min={1}
+                                  max={240}
+                                  value={editQueueAvg}
+                                  onChange={(e) =>
+                                    setEditQueueAvg(e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="dark-field">
+                                <label htmlFor={`eq-cap-${queue.id}`}>
+                                  Max Capacity
+                                </label>
+                                <input
+                                  id={`eq-cap-${queue.id}`}
+                                  type="number"
+                                  min={1}
+                                  placeholder="Unlimited"
+                                  value={editQueueCapacity}
+                                  onChange={(e) =>
+                                    setEditQueueCapacity(e.target.value)
+                                  }
+                                />
+                              </div>
+                            </div>
+                            <label className="dark-checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={editQueueActive}
+                                onChange={(e) =>
+                                  setEditQueueActive(e.target.checked)
+                                }
+                              />
+                              <span>Queue Active</span>
+                            </label>
+                            <div className="dark-queue-actions">
+                              <button
+                                type="button"
+                                className="btn btn-gradient btn-sm"
+                                onClick={() => handleSaveQueueConfig(queue.id)}
+                                disabled={savingQueueId === queue.id}
+                              >
+                                {savingQueueId === queue.id
+                                  ? 'Saving...'
+                                  : 'Save Config'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline-dark btn-sm"
+                                onClick={() => setEditingQueueId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="dark-queue-actions">
+                            <button
+                              type="button"
+                              className="btn btn-gradient btn-sm"
+                              onClick={() => setSelectedQueueId(queue.id)}
+                            >
+                              {queue.id === selectedQueueId
+                                ? 'Selected'
+                                : 'Select Queue'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline-dark btn-sm"
+                              onClick={() => handleCallNext(queue.id)}
+                            >
+                              Call Next Token
+                            </button>
+                            {canManageQueues && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline-dark btn-sm"
+                                  onClick={() => handlePauseResume(queue)}
+                                  disabled={savingQueueId === queue.id}
+                                >
+                                  {queue.status === 'OPEN'
+                                    ? 'Pause Queue'
+                                    : 'Resume Queue'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline-dark btn-sm"
+                                  onClick={() => handleToggleQueueActive(queue)}
+                                  disabled={savingQueueId === queue.id}
+                                >
+                                  {queue.is_active ? 'Deactivate' : 'Activate'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline-dark btn-sm"
+                                  onClick={() => startEditQueue(queue)}
+                                >
+                                  Configure
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </article>
                     ))}
+                  </div>
+                )}
+
+                {selectedQueue && (
+                  <div className="token-ops-panel">
+                    <div className="token-ops-head">
+                      <h3>
+                        Live Token Operations &mdash; {selectedQueue.name}
+                      </h3>
+                      <span className="dark-queue-meta">
+                        Click Skip, Recall, or Complete on live tokens
+                      </span>
+                    </div>
+
+                    {detailActiveTokens.length === 0 &&
+                    detailSkippedTokens.length === 0 ? (
+                      <div className="dark-empty-state">
+                        No active or skipped tokens in this queue yet.
+                      </div>
+                    ) : (
+                      <div className="token-ops-list">
+                        {detailActiveTokens.map((tok) => (
+                          <div key={tok.id} className="token-op-row">
+                            <div>
+                              <div className="token-op-title">
+                                <code>{tok.token_code}</code>{' '}
+                                <strong>{tok.customer_name}</strong>
+                                <span
+                                  className={`status-chip ${tok.status === 'SERVING' ? 'serving' : 'open'}`}
+                                >
+                                  {tok.status}
+                                </span>
+                              </div>
+                              <div className="dark-queue-meta">
+                                {tok.status === 'WAITING'
+                                  ? `Approx. wait ~${tok.tracking?.estimated_wait_minutes ?? 0}m (${tok.tracking?.position_ahead ?? 0} ahead)`
+                                  : `Called ${tok.called_count}x${tok.served_by_counter_name ? ` at ${tok.served_by_counter_name}` : ''}`}
+                              </div>
+                            </div>
+                            <div className="dark-queue-actions">
+                              {tok.status === 'SERVING' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-gradient btn-sm"
+                                    onClick={() =>
+                                      handleTokenAction('complete', tok)
+                                    }
+                                    disabled={operatingTokenId === tok.id}
+                                  >
+                                    Complete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline-dark btn-sm"
+                                    onClick={() =>
+                                      handleTokenAction('recall', tok)
+                                    }
+                                    disabled={operatingTokenId === tok.id}
+                                  >
+                                    Recall
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-outline-dark btn-sm"
+                                onClick={() => handleTokenAction('skip', tok)}
+                                disabled={operatingTokenId === tok.id}
+                              >
+                                Skip
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+
+                        {detailSkippedTokens.map((tok) => (
+                          <div key={tok.id} className="token-op-row skipped">
+                            <div>
+                              <div className="token-op-title">
+                                <code>{tok.token_code}</code>{' '}
+                                <strong>{tok.customer_name}</strong>
+                                <span className="status-chip paused">
+                                  SKIPPED
+                                </span>
+                              </div>
+                              <div className="dark-queue-meta">
+                                Skipped &middot; Called {tok.called_count}x
+                              </div>
+                            </div>
+                            <div className="dark-queue-actions">
+                              <button
+                                type="button"
+                                className="btn btn-gradient btn-sm"
+                                onClick={() => handleTokenAction('recall', tok)}
+                                disabled={operatingTokenId === tok.id}
+                              >
+                                Recall Token
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {detailCompletedTokens.length > 0 && (
+                      <div className="completed-strip">
+                        <span className="metric-k">
+                          Recently Completed ({detailCompletedTokens.length})
+                        </span>
+                        <div className="counter-pill-list">
+                          {detailCompletedTokens.map((tok) => (
+                            <span key={tok.id} className="counter-pill">
+                              {tok.token_code} ({tok.customer_name})
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -686,7 +1205,7 @@ export function QueueWorkspace({
                     <div>
                       <h2 className="dark-card-title">Live Token Tracker</h2>
                       <p className="dark-card-subtitle">
-                        Look up any issued token code (e.g., WKBN-001).
+                        Look up any issued token code (e.g., CON-001).
                       </p>
                     </div>
                   </div>
@@ -731,9 +1250,9 @@ export function QueueWorkspace({
                           </strong>
                         </div>
                         <div className="ticket-cell">
-                          <span className="metric-k">Est. Wait</span>
+                          <span className="metric-k">Approx. Wait</span>
                           <strong className="metric-v">
-                            {activeToken.tracking?.estimated_wait_minutes ?? 0}m
+                            ~{activeToken.tracking?.estimated_wait_minutes ?? 0}m
                           </strong>
                         </div>
                         <div className="ticket-cell">
@@ -744,12 +1263,34 @@ export function QueueWorkspace({
                           </strong>
                         </div>
                         <div className="ticket-cell">
-                          <span className="metric-k">Status</span>
+                          <span className="metric-k">Active Counters</span>
                           <strong className="metric-v">
-                            {activeToken.status}
+                            {activeToken.tracking?.active_counters_count ?? 1}
                           </strong>
                         </div>
                       </div>
+
+                      <p className="approx-note">
+                        *{' '}
+                        {activeToken.tracking?.estimate_note ||
+                          'Estimated wait time is approximate.'}
+                      </p>
+
+                      {activeToken.history?.length > 0 && (
+                        <div className="token-history-list">
+                          <span className="metric-k">Token History</span>
+                          {activeToken.history.map((entry) => (
+                            <div key={entry.id} className="history-row">
+                              <span>
+                                <strong>{entry.action}</strong> ({entry.to_status})
+                              </span>
+                              <span>
+                                {new Date(entry.created_at).toLocaleTimeString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="dark-empty-state" style={{ marginTop: 14 }}>
