@@ -12,6 +12,9 @@ export function PublicQueuePage({ publicSlug }) {
 
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
+  const [customerEmail, setCustomerEmail] = useState('')
+  const [emailOptIn, setEmailOptIn] = useState(false)
+  const [smsOptIn, setSmsOptIn] = useState(false)
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
   const [ticket, setTicket] = useState(null)
@@ -77,11 +80,17 @@ export function PublicQueuePage({ publicSlug }) {
       const issued = await apiClient.joinPublicQueue(publicSlug, {
         customer_name: customerName.trim(),
         customer_phone: customerPhone.trim(),
+        customer_email: customerEmail.trim(),
+        email_opt_in: emailOptIn,
+        sms_opt_in: smsOptIn,
         client_request_id: requestIdRef.current,
       })
       setTicket(issued)
       setCustomerName('')
       setCustomerPhone('')
+      setCustomerEmail('')
+      setEmailOptIn(false)
+      setSmsOptIn(false)
       requestIdRef.current = generateClientRequestId()
       await refreshQueue()
     } catch (err) {
@@ -277,16 +286,55 @@ export function PublicQueuePage({ publicSlug }) {
 
                       <div className="dark-field">
                         <label htmlFor="public-customer-phone">
-                          Phone Number (optional)
+                          Phone Number (optional, e.g. +919876543210)
                         </label>
                         <input
                           id="public-customer-phone"
                           type="tel"
-                          placeholder="+91 98765 43210"
+                          placeholder="+919876543210"
                           value={customerPhone}
                           onChange={(e) => setCustomerPhone(e.target.value)}
                           disabled={joining}
                         />
+                      </div>
+
+                      <div className="dark-field">
+                        <label htmlFor="public-customer-email">
+                          Email Address (optional)
+                        </label>
+                        <input
+                          id="public-customer-email"
+                          type="email"
+                          placeholder="you@example.com"
+                          value={customerEmail}
+                          onChange={(e) => setCustomerEmail(e.target.value)}
+                          disabled={joining}
+                        />
+                      </div>
+
+                      <div className="public-consent-group">
+                        <label className="public-consent-check">
+                          <input
+                            type="checkbox"
+                            checked={emailOptIn}
+                            onChange={(e) => setEmailOptIn(e.target.checked)}
+                            disabled={joining}
+                          />
+                          <span>
+                            I opt in to receive ticket and queue status alerts by Email.
+                          </span>
+                        </label>
+                        <label className="public-consent-check">
+                          <input
+                            type="checkbox"
+                            checked={smsOptIn}
+                            onChange={(e) => setSmsOptIn(e.target.checked)}
+                            disabled={joining}
+                          />
+                          <span>
+                            I opt in to receive approaching-turn and called alerts by SMS.
+                          </span>
+                        </label>
                       </div>
 
                       <button

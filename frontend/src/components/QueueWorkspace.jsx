@@ -5,6 +5,8 @@ import { AnalyticsDashboard } from './AnalyticsDashboard'
 import { BrandLogo } from './BrandLogo'
 import { BusinessOnboarding } from './BusinessOnboarding'
 import { CounterManagement } from './CounterManagement'
+import { NotificationBell } from './NotificationBell'
+import { NotificationCenterPanel } from './NotificationCenterPanel'
 import { OrganizationDashboard } from './OrganizationDashboard'
 import { OrganizationLogo } from './OrganizationLogo'
 import { OrganizationProfileForm } from './OrganizationProfileForm'
@@ -24,6 +26,10 @@ export function QueueWorkspace({
   counters,
   staffMembers,
   notifications,
+  notificationCenter,
+  onRefreshNotificationCenter,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   selectedQueueDetail,
   loadingQueues,
   loadingCounters,
@@ -467,6 +473,19 @@ export function QueueWorkspace({
             <span>Service Counters</span>
             <span className="sidebar-count">{counters.length}</span>
           </button>
+          <button
+            type="button"
+            className={`sidebar-nav-btn ${effectiveTab === 'notifications' ? 'active' : ''}`}
+            onClick={() => handleTabChange('notifications')}
+            disabled={!activeOrganization}
+          >
+            <span>Notifications</span>
+            {(notificationCenter?.unread_count || 0) > 0 && (
+              <span className="sidebar-count">
+                {notificationCenter.unread_count}
+              </span>
+            )}
+          </button>
         </nav>
 
         {isOwner && (
@@ -578,6 +597,15 @@ export function QueueWorkspace({
           </div>
 
           <div className="workspace-topbar-actions">
+            {activeOrganization && (
+              <NotificationBell
+                notificationCenter={notificationCenter}
+                onMarkRead={onMarkNotificationRead}
+                onMarkAllRead={onMarkAllNotificationsRead}
+                onOpenNotificationCenter={() => handleTabChange('notifications')}
+                onNavigateTab={handleTabChange}
+              />
+            )}
             {activeOrganization && (
               <button
                 type="button"
@@ -700,6 +728,17 @@ export function QueueWorkspace({
             organization={activeOrganization}
             onUpdated={onOrganizationUpdated}
             onUnauthorized={onUnauthorized}
+          />
+        ) : effectiveTab === 'notifications' && activeOrganization ? (
+          <NotificationCenterPanel
+            key={activeOrganization.id}
+            organization={activeOrganization}
+            notificationCenter={notificationCenter}
+            onRefreshCenter={onRefreshNotificationCenter}
+            onMarkRead={onMarkNotificationRead}
+            onMarkAllRead={onMarkAllNotificationsRead}
+            onUnauthorized={onUnauthorized}
+            onNavigateTab={handleTabChange}
           />
         ) : (
           <>

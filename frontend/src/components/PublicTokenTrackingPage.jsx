@@ -12,6 +12,77 @@ export function PublicTokenTrackingPage({ trackingToken }) {
   const [refreshing, setRefreshing] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
 
+  const [prefDraft, setPrefDraft] = useState(null)
+  const [contactEmail, setContactEmail] = useState('')
+  const [contactPhone, setContactPhone] = useState('')
+  const [savingPrefs, setSavingPrefs] = useState(false)
+  const [prefNotice, setPrefNotice] = useState('')
+  const [prefError, setPrefError] = useState('')
+
+  const activePrefs = prefDraft ||
+    ticket?.notification_preferences || {
+      email_opt_in: false,
+      sms_opt_in: false,
+      queue_status_updates: true,
+      approaching_turn_alerts: true,
+      token_called_alerts: true,
+      has_email: false,
+      has_phone: false,
+      masked_email: '',
+      masked_phone: '',
+    }
+
+  function updatePrefField(field, value) {
+    setPrefDraft({
+      ...activePrefs,
+      [field]: value,
+    })
+  }
+
+  async function handleSavePreferences(event) {
+    event.preventDefault()
+    if (savingPrefs) return
+    setSavingPrefs(true)
+    setPrefNotice('')
+    setPrefError('')
+    try {
+      const payload = {
+        email_opt_in: Boolean(activePrefs.email_opt_in),
+        sms_opt_in: Boolean(activePrefs.sms_opt_in),
+        queue_status_updates: Boolean(activePrefs.queue_status_updates),
+        approaching_turn_alerts: Boolean(activePrefs.approaching_turn_alerts),
+        token_called_alerts: Boolean(activePrefs.token_called_alerts),
+      }
+      if (contactEmail.trim()) {
+        payload.customer_email = contactEmail.trim()
+      }
+      if (contactPhone.trim()) {
+        payload.customer_phone = contactPhone.trim()
+      }
+      const res = await apiClient.updatePublicTokenPreferences(
+        trackingToken,
+        payload
+      )
+      setTicket((prev) =>
+        prev
+          ? {
+              ...prev,
+              notification_preferences: res.preferences,
+              notification_capabilities: res.capabilities,
+            }
+          : prev
+      )
+      setPrefDraft(null)
+      setContactEmail('')
+      setContactPhone('')
+      setPrefNotice(res.detail || 'Notification preferences saved.')
+    } catch (err) {
+      setPrefError(err.message || 'Could not update notification preferences.')
+    } finally {
+      setSavingPrefs(false)
+    }
+  }
+
   const fetchLatest = useCallback(async () => {
     setRefreshing(true)
     try {
@@ -169,6 +240,141 @@ export function PublicTokenTrackingPage({ trackingToken }) {
                       'Notification delivery is not enabled.'}
                   </p>
                 </div>
+
+                <form
+                  className="dark-form-stack"
+                  style={{ marginTop: 18 }}
+                  onSubmit={handleSavePreferences}
+                >
+                  <div>
+                    <h3 className="dark-card-title" style={{ fontSize: '1rem' }}>
+                      Your Notification Preferences
+                    </h3>
+                    <p className="dark-card-subtitle">
+                      Control Email/SMS opt-in consent and which queue alerts you want to receive.
+                    </p>
+                  </div>
+
+                  {prefError && (
+                    <div className="auth-error-banner" role="alert">
+                      {prefError}
+                    </div>
+                  )}
+                  {prefNotice && (
+                    <div className="dark-alert success" role="status">
+                      <span>{prefNotice}</span>
+                    </div>
+                  )}
+
+                  <div className="public-consent-group">
+                    <label className="public-consent-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activePrefs.email_opt_in)}
+                        onChange={(e) =>
+                          updatePrefField('email_opt_in', e.target.checked)
+                        }
+                      />
+                      <span>
+                        Email Notifications
+                        {activePrefs.masked_email
+                          ? ` (${activePrefs.masked_email})`
+                          : ''}
+                      </span>
+                    </label>
+                    <label className="public-consent-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activePrefs.sms_opt_in)}
+                        onChange={(e) =>
+                          updatePrefField('sms_opt_in', e.target.checked)
+                        }
+                      />
+                      <span>
+                        SMS Notifications
+                        {activePrefs.masked_phone
+                          ? ` (${activePrefs.masked_phone})`
+                          : ''}
+                      </span>
+                    </label>
+                  </div>
+
+                  {(activePrefs.email_opt_in && !activePrefs.has_email) && (
+                    <div className="dark-field">
+                      <label htmlFor="track-pref-email">Email Address *</label>
+                      <input
+                        id="track-pref-email"
+                        type="email"
+                        placeholder="you@example.com"
+                        value={contactEmail}
+                        onChange={(e) => setContactEmail(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  {(activePrefs.sms_opt_in && !activePrefs.has_phone) && (
+                    <div className="dark-field">
+                      <label htmlFor="track-pref-phone">
+                        Phone Number (E.164, e.g. +919876543210) *
+                      </label>
+                      <input
+                        id="track-pref-phone"
+                        type="tel"
+                        placeholder="+919876543210"
+                        value={contactPhone}
+                        onChange={(e) => setContactPhone(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  <div className="public-consent-group">
+                    <label className="public-consent-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activePrefs.approaching_turn_alerts)}
+                        onChange={(e) =>
+                          updatePrefField(
+                            'approaching_turn_alerts',
+                            e.target.checked
+                          )
+                        }
+                      />
+                      <span>Approaching-turn alerts</span>
+                    </label>
+                    <label className="public-consent-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activePrefs.token_called_alerts)}
+                        onChange={(e) =>
+                          updatePrefField('token_called_alerts', e.target.checked)
+                        }
+                      />
+                      <span>Token called / recalled alerts</span>
+                    </label>
+                    <label className="public-consent-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activePrefs.queue_status_updates)}
+                        onChange={(e) =>
+                          updatePrefField('queue_status_updates', e.target.checked)
+                        }
+                      />
+                      <span>Queue join, pause/resume &amp; completion updates</span>
+                    </label>
+                  </div>
+
+                  <div>
+                    <button
+                      type="submit"
+                      className="btn btn-outline-dark btn-sm"
+                      disabled={savingPrefs}
+                    >
+                      {savingPrefs
+                        ? 'Saving Preferences...'
+                        : 'Save Notification Preferences'}
+                    </button>
+                  </div>
+                </form>
 
                 {ticket.history?.length > 0 && (
                   <div className="token-history-list" style={{ marginTop: 16 }}>

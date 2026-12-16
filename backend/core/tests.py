@@ -1,13 +1,18 @@
 """API tests for Wait Ko Bolo NO (WKBN) authentication, ownership, and queues."""
 
+import io
+import json
+import smtplib
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta
+from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connections
+from django.core.management import call_command
+from django.db import connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -16,14 +21,18 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
 from .models import (
+    CustomerNotificationPreference,
+    InAppNotification,
     NotificationEvent,
     Organization,
+    OrganizationNotificationSettings,
     Queue,
     QueueToken,
     ServiceCounter,
     StaffMember,
     TokenHistory,
 )
+from .notifications import notification_service
 
 User = get_user_model()
 
@@ -1698,3 +1707,565 @@ class AnalyticsAndReportingTests(APITestCase):
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+
+class NotificationAndCommunicationTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username='notif_owner@wkbn.test',
+            email='notif_owner@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.owner_token = Token.objects.create(user=self.owner).key
+
+        self.manager_user = User.objects.create_user(
+            username='notif_mgr@wkbn.test',
+            email='notif_mgr@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.manager_token = Token.objects.create(user=self.manager_user).key
+
+        self.counter_user = User.objects.create_user(
+            username='notif_staff@wkbn.test',
+            email='notif_staff@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.counter_token = Token.objects.create(user=self.counter_user).key
+
+        self.other_owner = User.objects.create_user(
+            username='notif_other@wkbn.test',
+            email='notif_other@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.other_token = Token.objects.create(user=self.other_owner).key
+
+        self.org = Organization.objects.create(
+            owner=self.owner,
+            name='Metro Health Lab',
+            category='Healthcare',
+            email='hello@metro.test',
+        )
+        self.other_org = Organization.objects.create(
+            owner=self.other_owner,
+            name='Other Hub',
+            category='Retail',
+        )
+        self.counter = ServiceCounter.objects.create(
+            organization=self.org,
+            name='Desk 1',
+            is_active=True,
+        )
+        self.manager_staff = StaffMember.objects.create(
+            organization=self.org,
+            user=self.manager_user,
+            full_name='Manager Mia',
+            email='notif_mgr@wkbn.test',
+            role=StaffMember.Role.MANAGER,
+            is_active=True,
+        )
+        self.counter_staff = StaffMember.objects.create(
+            organization=self.org,
+            user=self.counter_user,
+            full_name='Counter Carl',
+            email='notif_staff@wkbn.test',
+            role=StaffMember.Role.COUNTER_STAFF,
+            is_active=True,
+        )
+        self.counter_staff.counters.add(self.counter)
+
+        self.queue = Queue.objects.create(
+            organization=self.org,
+            counter=self.counter,
+            name='Sample Collection',
+            code_prefix='SMP',
+            status=Queue.Status.OPEN,
+            is_active=True,
+            avg_service_minutes=5,
+        )
+
+        self.join_url = reverse(
+            'public-queue-join', kwargs={'public_slug': self.queue.public_slug}
+        )
+        self.center_url = reverse('notification-center')
+        self.settings_url = reverse('notification-settings')
+        self.mark_all_url = reverse('notification-in-app-mark-all-read')
+
+    def test_consent_not_assumed_from_phone_or_email_and_missing_providers(self):
+        # Even when providers ARE configured, a customer with phone & email who does NOT opt in gets 0 deliveries
+        with override_settings(
+            WKBN_EMAIL_HOST='smtp.example.test',
+            WKBN_SMS_PROVIDER='twilio',
+            WKBN_TWILIO_ACCOUNT_SID='AC123',
+            WKBN_TWILIO_AUTH_TOKEN='secret-token-xyz',
+            WKBN_SMS_FROM_NUMBER='+15005550006',
+        ):
+            with patch('django.core.mail.EmailMultiAlternatives.send') as mock_mail_send, patch(
+                'urllib.request.urlopen'
+            ) as mock_urlopen:
+                with self.captureOnCommitCallbacks(execute=True):
+                    res = self.client.post(
+                        self.join_url,
+                        {
+                            'customer_name': 'Silent Guest',
+                            'customer_phone': '+919876543210',
+                            'customer_email': 'silent@example.com',
+                            'client_request_id': str(uuid.uuid4()),
+                        },
+                        format='json',
+                    )
+                self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+                mock_mail_send.assert_not_called()
+                mock_urlopen.assert_not_called()
+                self.assertFalse(res.data['notification_preferences']['email_opt_in'])
+                self.assertFalse(res.data['notification_preferences']['sms_opt_in'])
+                self.assertFalse(
+                    NotificationEvent.objects.filter(
+                        token__tracking_token=res.data['tracking_token'],
+                        channel__in=['EMAIL', 'SMS'],
+                    ).exists()
+                )
+
+        # Opting in without credentials records NOT_CONFIGURED honestly (never reports SENT)
+        with self.captureOnCommitCallbacks(execute=True):
+            opt_res = self.client.post(
+                self.join_url,
+                {
+                    'customer_name': 'OptIn Guest',
+                    'customer_phone': '+919811122334',
+                    'customer_email': 'optin@example.com',
+                    'email_opt_in': True,
+                    'sms_opt_in': True,
+                    'client_request_id': str(uuid.uuid4()),
+                },
+                format='json',
+            )
+        self.assertEqual(opt_res.status_code, status.HTTP_201_CREATED)
+        token_events = NotificationEvent.objects.filter(
+            token__tracking_token=opt_res.data['tracking_token']
+        )
+        self.assertEqual(token_events.count(), 1)  # default SMS enabled_events omits QUEUE_JOINED, EMAIL includes it
+        ev = token_events.first()
+        self.assertEqual(ev.channel, NotificationEvent.Channel.EMAIL)
+        self.assertEqual(ev.delivery_status, NotificationEvent.DeliveryStatus.NOT_CONFIGURED)
+
+    def test_mocked_email_and_sms_providers_success_and_failure_and_masking(self):
+        mock_http_resp = MagicMock()
+        mock_http_resp.status = 201
+        mock_http_resp.read.return_value = json.dumps(
+            {'sid': 'SM_TEST_9988', 'status': 'queued'}
+        ).encode('utf-8')
+        mock_http_cm = MagicMock()
+        mock_http_cm.__enter__.return_value = mock_http_resp
+        mock_http_cm.__exit__.return_value = False
+
+        with override_settings(
+            WKBN_EMAIL_HOST='smtp.example.test',
+            WKBN_EMAIL_HOST_USER='smtp-user',
+            WKBN_EMAIL_HOST_PASSWORD='super-secret-smtp-password',
+            WKBN_SMS_PROVIDER='twilio',
+            WKBN_TWILIO_ACCOUNT_SID='AC_SECRET_SID',
+            WKBN_TWILIO_AUTH_TOKEN='twilio-super-secret-token',
+            WKBN_SMS_FROM_NUMBER='+15005550006',
+        ):
+            # Enable QUEUE_JOINED on SMS too for this org
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+            settings_patch = self.client.patch(
+                f'{self.settings_url}?organization={self.org.pk}',
+                {
+                    'enabled_events': {
+                        'EMAIL': ['QUEUE_JOINED', 'APPROACHING_TURN', 'TOKEN_CALLED', 'SERVICE_COMPLETED'],
+                        'SMS': ['QUEUE_JOINED', 'APPROACHING_TURN', 'TOKEN_CALLED'],
+                        'IN_APP': ['QUEUE_JOINED', 'APPROACHING_TURN', 'TOKEN_CALLED', 'SERVICE_COMPLETED', 'TOKEN_SKIPPED', 'QUEUE_PAUSED', 'QUEUE_RESUMED'],
+                    }
+                },
+                format='json',
+            )
+            self.assertEqual(settings_patch.status_code, status.HTTP_200_OK)
+
+            self.client.credentials()
+            with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1) as mock_mail_send, patch(
+                'urllib.request.urlopen', return_value=mock_http_cm
+            ) as mock_urlopen:
+                with self.captureOnCommitCallbacks(execute=True):
+                    join_res = self.client.post(
+                        self.join_url,
+                        {
+                            'customer_name': 'Priya Sharma',
+                            'customer_phone': '+91 98765 43210',
+                            'customer_email': 'priya@example.com',
+                            'email_opt_in': True,
+                            'sms_opt_in': True,
+                            'client_request_id': str(uuid.uuid4()),
+                        },
+                        format='json',
+                    )
+                self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
+                self.assertEqual(mock_mail_send.call_count, 1)
+                self.assertEqual(mock_urlopen.call_count, 1)
+
+            events = NotificationEvent.objects.filter(
+                token__tracking_token=join_res.data['tracking_token'],
+                event_type=NotificationEvent.EventType.QUEUE_JOINED,
+            )
+            self.assertEqual(events.count(), 2)
+            email_ev = events.get(channel=NotificationEvent.Channel.EMAIL)
+            sms_ev = events.get(channel=NotificationEvent.Channel.SMS)
+            self.assertEqual(email_ev.delivery_status, NotificationEvent.DeliveryStatus.SENT)
+            self.assertTrue(email_ev.provider_message_id)
+            self.assertNotIn('super-secret-smtp-password', email_ev.detail_message)
+            self.assertEqual(sms_ev.delivery_status, NotificationEvent.DeliveryStatus.SENT)
+            self.assertEqual(sms_ev.provider_message_id, 'SM_TEST_9988')
+            # Privacy check: never expose full phone number in NotificationEvent text fields
+            self.assertNotIn('98765', sms_ev.detail_message)
+            self.assertIn('***3210', sms_ev.detail_message)
+
+            # Now simulate SMTP failure + SMS rate limit failure on call-next
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+            call_url = reverse('queue-call-next', kwargs={'pk': self.queue.pk})
+            from urllib import error as urllib_error
+
+            http_429 = urllib_error.HTTPError(
+                url='https://api.twilio.com',
+                code=429,
+                msg='Too Many Requests',
+                hdrs={},
+                fp=io.BytesIO(b'Rate limit hit'),
+            )
+            with patch(
+                'django.core.mail.EmailMultiAlternatives.send',
+                side_effect=smtplib.SMTPException('Connection timed out'),
+            ), patch('urllib.request.urlopen', side_effect=http_429):
+                with self.captureOnCommitCallbacks(execute=True):
+                    call_res = self.client.post(call_url)
+                self.assertEqual(call_res.status_code, status.HTTP_200_OK)
+
+            failed_events = NotificationEvent.objects.filter(
+                token__tracking_token=join_res.data['tracking_token'],
+                event_type=NotificationEvent.EventType.TOKEN_CALLED,
+            )
+            self.assertEqual(failed_events.count(), 2)
+            for fev in failed_events:
+                self.assertEqual(fev.delivery_status, NotificationEvent.DeliveryStatus.FAILED)
+                self.assertEqual(fev.attempt_count, 1)
+                self.assertIsNotNone(fev.next_retry_at)
+                self.assertTrue(fev.failure_reason)
+
+            # Retry failed email manually using mocked success
+            failed_email = failed_events.get(channel=NotificationEvent.Channel.EMAIL)
+            retry_url = reverse('notification-event-retry', kwargs={'pk': failed_email.pk})
+            with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1):
+                retry_res = self.client.post(retry_url)
+            self.assertEqual(retry_res.status_code, status.HTTP_200_OK)
+            self.assertEqual(retry_res.data['event']['delivery_status'], NotificationEvent.DeliveryStatus.SENT)
+            self.assertEqual(retry_res.data['event']['attempt_count'], 2)
+
+    def test_approaching_turn_dedup_and_queue_pause_resume_and_deduplication(self):
+        with override_settings(WKBN_EMAIL_HOST='smtp.example.test'):
+            self.client.credentials()
+            t_uuids = []
+            for idx in range(4):
+                with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1):
+                    with self.captureOnCommitCallbacks(execute=True):
+                        r = self.client.post(
+                            self.join_url,
+                            {
+                                'customer_name': f'Guest {idx}',
+                                'customer_email': f'guest{idx}@example.com',
+                                'email_opt_in': True,
+                                'client_request_id': str(uuid.uuid4()),
+                            },
+                            format='json',
+                        )
+                self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+                t_uuids.append(r.data['tracking_token'])
+
+            # Call token 1 -> waiting tokens 2 and 3 are within threshold=2 and should receive APPROACHING_TURN once
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+            call_url = reverse('queue-call-next', kwargs={'pk': self.queue.pk})
+            with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1):
+                with self.captureOnCommitCallbacks(execute=True):
+                    self.client.post(call_url)
+
+            t3_obj = QueueToken.objects.get(tracking_token=t_uuids[2])
+            self.assertEqual(
+                NotificationEvent.objects.filter(
+                    token=t3_obj,
+                    event_type=NotificationEvent.EventType.APPROACHING_TURN,
+                    channel=NotificationEvent.Channel.EMAIL,
+                ).count(),
+                1,
+            )
+
+            # Polling tracking endpoint repeatedly must NEVER emit duplicate approaching-turn emails
+            self.client.credentials()
+            track_url = reverse('public-token-tracking', kwargs={'tracking_token': t_uuids[2]})
+            for _ in range(3):
+                self.assertEqual(self.client.get(track_url).status_code, status.HTTP_200_OK)
+
+            # Advancing queue again must NOT duplicate APPROACHING_TURN for token 3
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+            with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1):
+                with self.captureOnCommitCallbacks(execute=True):
+                    self.client.post(call_url)
+            self.assertEqual(
+                NotificationEvent.objects.filter(
+                    token=t3_obj,
+                    event_type=NotificationEvent.EventType.APPROACHING_TURN,
+                    channel=NotificationEvent.Channel.EMAIL,
+                ).count(),
+                1,
+            )
+
+            # Direct dedup idempotency test on record_token_event
+            ev_list_1 = notification_service.record_token_event(
+                t3_obj, NotificationEvent.EventType.APPROACHING_TURN
+            )
+            self.assertEqual(ev_list_1, [])
+
+            # Pause & Resume queue emit QUEUE_PAUSED / QUEUE_RESUMED in-app notifications
+            pause_url = reverse('queue-pause', kwargs={'pk': self.queue.pk})
+            resume_url = reverse('queue-resume', kwargs={'pk': self.queue.pk})
+            self.assertEqual(self.client.post(pause_url).status_code, status.HTTP_200_OK)
+            self.assertEqual(self.client.post(resume_url).status_code, status.HTTP_200_OK)
+            titles = list(
+                InAppNotification.objects.filter(recipient=self.owner).values_list('title', flat=True)
+            )
+            self.assertTrue(any('paused' in t.lower() for t in titles))
+            self.assertTrue(any('resumed' in t.lower() for t in titles))
+
+    def test_public_customer_preferences_and_privacy(self):
+        res = self.client.post(
+            self.join_url,
+            {
+                'customer_name': 'Preference Customer',
+                'customer_phone': '+919900112233',
+                'client_request_id': str(uuid.uuid4()),
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        tracking_uuid = res.data['tracking_token']
+        pref_url = reverse(
+            'public-token-preferences', kwargs={'tracking_token': tracking_uuid}
+        )
+
+        get_res = self.client.get(pref_url)
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(get_res.data['preferences']['sms_opt_in'])
+        self.assertEqual(get_res.data['preferences']['masked_phone'], '***2233')
+        self.assertNotIn('9900112233', json.dumps(get_res.data))
+        self.assertNotIn('"id"', json.dumps(get_res.data))
+
+        # Enabling email opt-in without email returns 400
+        bad_patch = self.client.patch(pref_url, {'email_opt_in': True}, format='json')
+        self.assertEqual(bad_patch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Providing email and toggling alerts succeeds
+        ok_patch = self.client.patch(
+            pref_url,
+            {
+                'email_opt_in': True,
+                'customer_email': 'pref@example.com',
+                'sms_opt_in': True,
+                'approaching_turn_alerts': False,
+            },
+            format='json',
+        )
+        self.assertEqual(ok_patch.status_code, status.HTTP_200_OK)
+        self.assertTrue(ok_patch.data['preferences']['email_opt_in'])
+        self.assertTrue(ok_patch.data['preferences']['sms_opt_in'])
+        self.assertFalse(ok_patch.data['preferences']['approaching_turn_alerts'])
+        self.assertEqual(ok_patch.data['preferences']['masked_email'], 'p***@example.com')
+
+        # Invalid/unknown UUID rejected cleanly
+        self.assertEqual(
+            self.client.get(f'/api/public/tokens/{uuid.uuid4()}/preferences/').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.get('/api/public/tokens/not-a-uuid/preferences/').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_in_app_center_permissions_settings_secrets_and_org_isolation(self):
+        # Generate join & call events for self.org
+        res = self.client.post(
+            self.join_url,
+            {
+                'customer_name': 'Center Guest',
+                'client_request_id': str(uuid.uuid4()),
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        # Owner checks Notification Center
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+        center_res = self.client.get(f'{self.center_url}?organization={self.org.pk}')
+        self.assertEqual(center_res.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(center_res.data['unread_count'], 1)
+        self.assertTrue(center_res.data['can_manage_settings'])
+        first_id = center_res.data['in_app_notifications'][0]['id']
+
+        # Mark one as read
+        read_res = self.client.post(
+            reverse('notification-in-app-read', kwargs={'pk': first_id})
+        )
+        self.assertEqual(read_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(read_res.data['is_read'])
+
+        # Counter staff cannot mark owner's in-app item read
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.counter_token}')
+        self.assertEqual(
+            self.client.post(
+                reverse('notification-in-app-read', kwargs={'pk': first_id})
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        # Counter staff CAN view their own inbox & org center, CANNOT modify org settings
+        staff_center = self.client.get(f'{self.center_url}?organization={self.org.pk}')
+        self.assertEqual(staff_center.status_code, status.HTTP_200_OK)
+        self.assertFalse(staff_center.data['can_manage_settings'])
+        self.assertEqual(
+            self.client.patch(
+                f'{self.settings_url}?organization={self.org.pk}',
+                {'sms_enabled': False},
+                format='json',
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Manager CAN update org notification settings, no secrets exposed
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.manager_token}')
+        with override_settings(
+            WKBN_EMAIL_HOST_PASSWORD='secret-password-never-leak',
+            WKBN_TWILIO_AUTH_TOKEN='secret-twilio-never-leak',
+        ):
+            mgr_patch = self.client.patch(
+                f'{self.settings_url}?organization={self.org.pk}',
+                {'sms_enabled': False, 'max_retry_attempts': 4},
+                format='json',
+            )
+        self.assertEqual(mgr_patch.status_code, status.HTTP_200_OK)
+        self.assertFalse(mgr_patch.data['sms_enabled'])
+        self.assertEqual(mgr_patch.data['max_retry_attempts'], 4)
+        dumped = json.dumps(mgr_patch.data)
+        self.assertNotIn('secret-password-never-leak', dumped)
+        self.assertNotIn('secret-twilio-never-leak', dumped)
+
+        # Mark all read for manager
+        mark_all_res = self.client.post(
+            f'{self.mark_all_url}?organization={self.org.pk}'
+        )
+        self.assertEqual(mark_all_res.status_code, status.HTTP_200_OK)
+
+        # Other org owner is completely blocked from self.org's notifications & settings
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.other_token}')
+        self.assertEqual(
+            self.client.get(f'{self.center_url}?organization={self.org.pk}').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.get(f'{self.settings_url}?organization={self.org.pk}').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_async_worker_atomic_claim_stale_recovery_and_bounded_retries(self):
+        with override_settings(
+            WKBN_NOTIFICATION_ASYNC_WORKER=True,
+            WKBN_EMAIL_HOST='smtp.example.test',
+        ):
+            res = self.client.post(
+                self.join_url,
+                {
+                    'customer_name': 'Worker Guest',
+                    'customer_email': 'worker@example.com',
+                    'email_opt_in': True,
+                    'client_request_id': str(uuid.uuid4()),
+                },
+                format='json',
+            )
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+            ev = NotificationEvent.objects.get(
+                token__tracking_token=res.data['tracking_token'],
+                channel=NotificationEvent.Channel.EMAIL,
+            )
+            self.assertEqual(ev.delivery_status, NotificationEvent.DeliveryStatus.PENDING)
+            self.assertEqual(ev.attempt_count, 0)
+
+            # Duplicate worker atomic claim: first claims cleanly, second returns None
+            claimed_1 = notification_service._claim_event_for_processing(ev.pk)
+            claimed_2 = notification_service._claim_event_for_processing(ev.pk)
+            self.assertIsNotNone(claimed_1)
+            self.assertIsNone(claimed_2)
+
+            # Simulate worker crash leaving PROCESSING older than stale threshold -> recover + process
+            NotificationEvent.objects.filter(pk=ev.pk).update(
+                delivery_status=NotificationEvent.DeliveryStatus.PROCESSING,
+                processing_started_at=timezone.now() - timedelta(seconds=600),
+                attempt_count=1,
+            )
+            with patch('django.core.mail.EmailMultiAlternatives.send', return_value=1) as mock_send:
+                out = io.StringIO()
+                call_command('process_notifications', '--once', stdout=out)
+                self.assertEqual(mock_send.call_count, 1)
+
+            ev.refresh_from_db()
+            self.assertEqual(ev.delivery_status, NotificationEvent.DeliveryStatus.SENT)
+            self.assertIn('recovered=1 processed=1 sent=1', out.getvalue())
+
+            # Bounded retry enforcement: event at max_attempts cannot be retried again
+            NotificationEvent.objects.filter(pk=ev.pk).update(
+                delivery_status=NotificationEvent.DeliveryStatus.FAILED,
+                attempt_count=ev.max_attempts,
+            )
+            self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.owner_token}')
+            retry_res = self.client.post(
+                reverse('notification-event-retry', kwargs={'pk': ev.pk})
+            )
+            self.assertEqual(retry_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class NotificationTransactionSafetyTests(TransactionTestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username='tx_owner@wkbn.test',
+            email='tx_owner@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.org = Organization.objects.create(owner=self.owner, name='TX Org')
+        self.queue = Queue.objects.create(
+            organization=self.org,
+            name='TX Queue',
+            code_prefix='TX',
+            status=Queue.Status.OPEN,
+            is_active=True,
+        )
+        self.token = QueueToken.objects.create(
+            queue=self.queue,
+            token_number=1,
+            token_code='TX-001',
+            customer_name='Rollback Guest',
+            customer_email='rollback@example.com',
+        )
+        CustomerNotificationPreference.objects.create(
+            token=self.token,
+            email_opt_in=True,
+        )
+
+    def test_transaction_rollback_prevents_notification_dispatch_and_records(self):
+        with override_settings(WKBN_EMAIL_HOST='smtp.example.test'):
+            with patch('django.core.mail.EmailMultiAlternatives.send') as mock_mail_send:
+                try:
+                    with transaction.atomic():
+                        notification_service.record_token_event(
+                            self.token,
+                            NotificationEvent.EventType.TOKEN_CALLED,
+                        )
+                        raise RuntimeError('Simulated DB rollback')
+                except RuntimeError:
+                    pass
+
+                mock_mail_send.assert_not_called()
+                self.assertEqual(NotificationEvent.objects.filter(token=self.token).count(), 0)
+                self.assertEqual(InAppNotification.objects.filter(token=self.token).count(), 0)

@@ -9,6 +9,14 @@ from .analytics_views import (
     AnalyticsTrendsView,
 )
 from .auth_views import CurrentUserView, LoginView, LogoutView, RegisterView
+from .notification_views import (
+    MarkAllInAppNotificationsReadView,
+    MarkInAppNotificationReadView,
+    NotificationCenterView,
+    OrganizationNotificationSettingsView,
+    PublicTokenPreferencesView,
+    RetryNotificationEventView,
+)
 from .views import (
     CallNextTokenView,
     CompleteTokenView,
@@ -117,6 +125,11 @@ urlpatterns = [
         name='public-token-tracking',
     ),
     path(
+        'public/tokens/<uuid:tracking_token>/preferences/',
+        PublicTokenPreferencesView.as_view(),
+        name='public-token-preferences',
+    ),
+    path(
         'public/display/<slug:org_slug>/',
         PublicDisplayBoardView.as_view(),
         name='public-display-board',
@@ -125,6 +138,32 @@ urlpatterns = [
         'notifications/',
         NotificationStatusView.as_view(),
         name='notification-status',
+    ),
+    # Step 8: Notification Center, Settings, Preferences & Delivery Monitoring
+    path(
+        'notifications/center/',
+        NotificationCenterView.as_view(),
+        name='notification-center',
+    ),
+    path(
+        'notifications/in-app/<int:pk>/read/',
+        MarkInAppNotificationReadView.as_view(),
+        name='notification-in-app-read',
+    ),
+    path(
+        'notifications/in-app/mark-all-read/',
+        MarkAllInAppNotificationsReadView.as_view(),
+        name='notification-in-app-mark-all-read',
+    ),
+    path(
+        'notifications/settings/',
+        OrganizationNotificationSettingsView.as_view(),
+        name='notification-settings',
+    ),
+    path(
+        'notifications/events/<int:pk>/retry/',
+        RetryNotificationEventView.as_view(),
+        name='notification-event-retry',
     ),
     # Step 7: Analytics & Business Intelligence
     path(

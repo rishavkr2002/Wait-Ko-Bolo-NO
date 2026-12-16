@@ -45,6 +45,7 @@ function App() {
   const [counters, setCounters] = useState([])
   const [staffMembers, setStaffMembers] = useState([])
   const [notifications, setNotifications] = useState(null)
+  const [notificationCenter, setNotificationCenter] = useState(null)
   const [selectedQueueDetail, setSelectedQueueDetail] = useState(null)
 
   const [loadingQueues, setLoadingQueues] = useState(false)
@@ -79,6 +80,7 @@ function App() {
     setCounters([])
     setStaffMembers([])
     setNotifications(null)
+    setNotificationCenter(null)
     setSelectedQueueDetail(null)
     setSelectedQueueId(null)
     setView('landing')
@@ -111,6 +113,7 @@ function App() {
           setCounters([])
           setStaffMembers([])
           setNotifications(null)
+          setNotificationCenter(null)
           setSelectedQueueDetail(null)
           return
         }
@@ -133,24 +136,27 @@ function App() {
           setCounters([])
           setStaffMembers([])
           setNotifications(null)
+          setNotificationCenter(null)
           setSelectedQueueId(null)
           setSelectedQueueDetail(null)
           return
         }
 
-        const [queueData, counterData, staffData, notifData] = await Promise.all([
+        const [queueData, counterData, staffData, notifData, centerData] = await Promise.all([
           apiClient.getQueues(resolvedOrgId),
           apiClient.getCounters(resolvedOrgId),
           resolvedOrg?.access_role === 'OWNER'
             ? apiClient.getStaff(resolvedOrgId)
             : Promise.resolve([]),
           apiClient.getNotifications(resolvedOrgId).catch(() => null),
+          apiClient.getNotificationCenter(resolvedOrgId).catch(() => null),
         ])
 
         setQueues(queueData)
         setCounters(counterData)
         setStaffMembers(staffData)
         setNotifications(notifData)
+        setNotificationCenter(centerData)
 
         const candidateQueueId =
           queueIdOverride ??
@@ -212,7 +218,7 @@ function App() {
         const initialOrg =
           orgList.find((org) => org.id === initialOrgId) || null
 
-        const [queueData, counterData, staffData, notifData] = initialOrgId
+        const [queueData, counterData, staffData, notifData, centerData] = initialOrgId
           ? await Promise.all([
               apiClient.getQueues(initialOrgId),
               apiClient.getCounters(initialOrgId),
@@ -220,8 +226,9 @@ function App() {
                 ? apiClient.getStaff(initialOrgId)
                 : Promise.resolve([]),
               apiClient.getNotifications(initialOrgId).catch(() => null),
+              apiClient.getNotificationCenter(initialOrgId).catch(() => null),
             ])
-          : [[], [], [], null]
+          : [[], [], [], null, null]
 
         const firstQueueId = queueData[0]?.id || null
         const detail = firstQueueId
@@ -236,6 +243,7 @@ function App() {
         setCounters(counterData)
         setStaffMembers(staffData)
         setNotifications(notifData)
+        setNotificationCenter(centerData)
         setSelectedQueueId(firstQueueId)
         setSelectedQueueDetail(detail)
       } catch (err) {
@@ -249,6 +257,7 @@ function App() {
           setCounters([])
           setStaffMembers([])
           setNotifications(null)
+          setNotificationCenter(null)
           setSelectedQueueDetail(null)
         }
       } finally {
@@ -266,6 +275,30 @@ function App() {
       active = false
     }
   }, [route.type])
+
+  const refreshNotificationCenter = useCallback(async () => {
+    if (!activeOrgId || !getStoredToken()) return
+    try {
+      const data = await apiClient.getNotificationCenter(activeOrgId)
+      setNotificationCenter(data)
+    } catch {
+      // Preserve current state on transient failure
+    }
+  }, [activeOrgId])
+
+  const handleMarkNotificationRead = useCallback(
+    async (notificationId) => {
+      await apiClient.markNotificationRead(notificationId)
+      await refreshNotificationCenter()
+    },
+    [refreshNotificationCenter]
+  )
+
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    if (!activeOrgId) return
+    await apiClient.markAllNotificationsRead(activeOrgId)
+    await refreshNotificationCenter()
+  }, [activeOrgId, refreshNotificationCenter])
 
   if (route.type === 'public-queue') {
     return <PublicQueuePage publicSlug={route.publicSlug} />
@@ -375,6 +408,10 @@ function App() {
           counters={counters}
           staffMembers={staffMembers}
           notifications={notifications}
+          notificationCenter={notificationCenter}
+          onRefreshNotificationCenter={refreshNotificationCenter}
+          onMarkNotificationRead={handleMarkNotificationRead}
+          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
           selectedQueueDetail={selectedQueueDetail}
           loadingQueues={loadingQueues}
           loadingCounters={loadingCounters}

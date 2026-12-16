@@ -231,6 +231,48 @@ export const apiClient = {
     request(`/api/public/tokens/${encodeURIComponent(trackingToken)}/`, {
       skipAuth: true,
     }),
+  getPublicTokenPreferences: (trackingToken) =>
+    request(
+      `/api/public/tokens/${encodeURIComponent(trackingToken)}/preferences/`,
+      { skipAuth: true }
+    ),
+  updatePublicTokenPreferences: (trackingToken, payload) =>
+    request(
+      `/api/public/tokens/${encodeURIComponent(trackingToken)}/preferences/`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        skipAuth: true,
+      }
+    ),
+  getNotificationCenter: (organizationId, filters = {}) => {
+    const params = new URLSearchParams()
+    if (organizationId) params.set('organization', String(organizationId))
+    if (filters.delivery_status) params.set('delivery_status', filters.delivery_status)
+    if (filters.channel) params.set('channel', filters.channel)
+    const qs = params.toString()
+    return request(qs ? `/api/notifications/center/?${qs}` : '/api/notifications/center/')
+  },
+  markNotificationRead: (notificationId) =>
+    request(`/api/notifications/in-app/${notificationId}/read/`, {
+      method: 'POST',
+    }),
+  markAllNotificationsRead: (organizationId = null) =>
+    request('/api/notifications/in-app/mark-all-read/', {
+      method: 'POST',
+      body: JSON.stringify(organizationId ? { organization: organizationId } : {}),
+    }),
+  getNotificationSettings: (organizationId) =>
+    request(`/api/notifications/settings/?organization=${encodeURIComponent(organizationId)}`),
+  updateNotificationSettings: (organizationId, payload) =>
+    request(`/api/notifications/settings/?organization=${encodeURIComponent(organizationId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  retryNotificationEvent: (eventId) =>
+    request(`/api/notifications/events/${eventId}/retry/`, {
+      method: 'POST',
+    }),
   getPublicDisplayBoard: (orgSlug, queueSlug = null) =>
     request(
       queueSlug

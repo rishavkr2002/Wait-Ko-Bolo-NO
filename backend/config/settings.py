@@ -151,6 +151,32 @@ CSRF_TRUSTED_ORIGINS = _split_csv(
 
 FRONTEND_PUBLIC_URL = os.environ.get('FRONTEND_PUBLIC_URL', '').rstrip('/')
 
+# Notification Provider Settings (Server-side only; never expose to frontend)
+WKBN_NOTIFICATION_ASYNC_WORKER = os.environ.get(
+    'WKBN_NOTIFICATION_ASYNC_WORKER', 'False'
+).lower() in ('1', 'true', 'yes', 'on')
+
+WKBN_EMAIL_HOST = os.environ.get('WKBN_EMAIL_HOST', '').strip()
+WKBN_EMAIL_PORT = int(os.environ.get('WKBN_EMAIL_PORT', '587') or '587')
+WKBN_EMAIL_HOST_USER = os.environ.get('WKBN_EMAIL_HOST_USER', '').strip()
+WKBN_EMAIL_HOST_PASSWORD = os.environ.get('WKBN_EMAIL_HOST_PASSWORD', '')
+WKBN_EMAIL_USE_TLS = os.environ.get('WKBN_EMAIL_USE_TLS', 'True').lower() in (
+    '1',
+    'true',
+    'yes',
+    'on',
+)
+WKBN_EMAIL_FROM = os.environ.get(
+    'WKBN_EMAIL_FROM', 'Wait Ko Bolo NO <no-reply@wkbn.local>'
+).strip()
+
+WKBN_SMS_PROVIDER = os.environ.get('WKBN_SMS_PROVIDER', '').strip().lower()
+WKBN_SMS_API_URL = os.environ.get('WKBN_SMS_API_URL', '').strip()
+WKBN_SMS_API_KEY = os.environ.get('WKBN_SMS_API_KEY', '').strip()
+WKBN_SMS_FROM_NUMBER = os.environ.get('WKBN_SMS_FROM_NUMBER', '').strip()
+WKBN_TWILIO_ACCOUNT_SID = os.environ.get('WKBN_TWILIO_ACCOUNT_SID', '').strip()
+WKBN_TWILIO_AUTH_TOKEN = os.environ.get('WKBN_TWILIO_AUTH_TOKEN', '').strip()
+
 # Django REST Framework Configuration
 
 REST_FRAMEWORK = {

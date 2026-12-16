@@ -241,6 +241,7 @@ class QueueToken(models.Model):
     token_code = models.CharField(max_length=24, db_index=True)
     customer_name = models.CharField(max_length=120)
     customer_phone = models.CharField(max_length=24, blank=True)
+    customer_email = models.EmailField(max_length=150, blank=True)
     status = models.CharField(
         max_length=16,
         choices=Status.choices,
@@ -311,24 +312,101 @@ class TokenHistory(models.Model):
         return f'{self.token.token_code}: {self.action} ({self.from_status} -> {self.to_status})'
 
 
+def default_enabled_notification_events() -> dict:
+    """Default channel-to-event mapping for newly initialized organizations."""
+    return {
+        'EMAIL': [
+            'QUEUE_JOINED',
+            'APPROACHING_TURN',
+            'TOKEN_CALLED',
+            'SERVICE_COMPLETED',
+        ],
+        'SMS': [
+            'APPROACHING_TURN',
+            'TOKEN_CALLED',
+        ],
+        'IN_APP': [
+            'QUEUE_JOINED',
+            'APPROACHING_TURN',
+            'TOKEN_CALLED',
+            'SERVICE_STARTED',
+            'SERVICE_COMPLETED',
+            'TOKEN_SKIPPED',
+            'QUEUE_PAUSED',
+            'QUEUE_RESUMED',
+        ],
+    }
+
+
+class OrganizationNotificationSettings(models.Model):
+    """Organization-level notification channel and retry configuration."""
+
+    organization = models.OneToOneField(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='notification_settings',
+    )
+    email_enabled = models.BooleanField(default=True)
+    sms_enabled = models.BooleanField(default=True)
+    in_app_enabled = models.BooleanField(default=True)
+    enabled_events = models.JSONField(default=default_enabled_notification_events)
+    approaching_turn_threshold = models.PositiveIntegerField(default=2)
+    max_retry_attempts = models.PositiveIntegerField(default=3)
+    retry_backoff_seconds = models.PositiveIntegerField(default=60)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f'Notification Settings ({self.organization.name})'
+
+
+class CustomerNotificationPreference(models.Model):
+    """Customer consent and notification preferences linked to a queue token."""
+
+    token = models.OneToOneField(
+        QueueToken,
+        on_delete=models.CASCADE,
+        related_name='notification_preference',
+    )
+    email_opt_in = models.BooleanField(default=False)
+    sms_opt_in = models.BooleanField(default=False)
+    queue_status_updates = models.BooleanField(default=True)
+    approaching_turn_alerts = models.BooleanField(default=True)
+    token_called_alerts = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f'Preferences for {self.token.token_code}'
+
+
 class NotificationEvent(models.Model):
-    """Audit record of customer notification triggers and delivery capability."""
+    """Audit record of customer notification triggers, retries, and delivery status."""
 
     class EventType(models.TextChoices):
+        QUEUE_JOINED = 'QUEUE_JOINED', 'Queue Joined'
+        APPROACHING_TURN = 'APPROACHING_TURN', 'Approaching Turn'
         TOKEN_CALLED = 'TOKEN_CALLED', 'Token Called'
+        SERVICE_STARTED = 'SERVICE_STARTED', 'Service Started'
+        SERVICE_COMPLETED = 'SERVICE_COMPLETED', 'Service Completed'
+        TOKEN_COMPLETED = 'TOKEN_COMPLETED', 'Token Completed'
         TOKEN_SKIPPED = 'TOKEN_SKIPPED', 'Token Skipped'
         TOKEN_RECALLED = 'TOKEN_RECALLED', 'Token Recalled'
-        TOKEN_COMPLETED = 'TOKEN_COMPLETED', 'Token Completed'
+        QUEUE_PAUSED = 'QUEUE_PAUSED', 'Queue Paused'
+        QUEUE_RESUMED = 'QUEUE_RESUMED', 'Queue Resumed'
 
     class Channel(models.TextChoices):
         NONE = 'NONE', 'None Configured'
         EMAIL = 'EMAIL', 'Email'
         SMS = 'SMS', 'SMS'
+        IN_APP = 'IN_APP', 'In-App'
 
     class DeliveryStatus(models.TextChoices):
-        NOT_CONFIGURED = 'NOT_CONFIGURED', 'Provider Not Configured'
+        PENDING = 'PENDING', 'Pending'
+        PROCESSING = 'PROCESSING', 'Processing'
         SENT = 'SENT', 'Sent'
+        DELIVERED = 'DELIVERED', 'Delivered'
         FAILED = 'FAILED', 'Failed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        NOT_CONFIGURED = 'NOT_CONFIGURED', 'Provider Not Configured'
 
     organization = models.ForeignKey(
         Organization,
@@ -346,6 +424,8 @@ class NotificationEvent(models.Model):
         QueueToken,
         on_delete=models.CASCADE,
         related_name='notification_events',
+        null=True,
+        blank=True,
     )
     event_type = models.CharField(max_length=32, choices=EventType.choices)
     channel = models.CharField(
@@ -356,14 +436,88 @@ class NotificationEvent(models.Model):
     delivery_status = models.CharField(
         max_length=24,
         choices=DeliveryStatus.choices,
-        default=DeliveryStatus.NOT_CONFIGURED,
+        default=DeliveryStatus.PENDING,
     )
+    dedup_key = models.CharField(max_length=160, null=True, blank=True)
     provider_name = models.CharField(max_length=64, default='none')
+    provider_message_id = models.CharField(max_length=128, blank=True)
+    subject = models.CharField(max_length=160, blank=True)
+    message_preview = models.CharField(max_length=255, blank=True)
     detail_message = models.CharField(max_length=255, blank=True)
+    failure_reason = models.CharField(max_length=255, blank=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=3)
+    next_retry_at = models.DateTimeField(null=True, blank=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    processing_started_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['dedup_key'],
+                condition=models.Q(dedup_key__isnull=False),
+                name='unique_notification_dedup_key',
+            )
+        ]
+
+    def __str__(self) -> str:
+        code = self.token.token_code if self.token else self.queue.name
+        return f'{code} - {self.event_type} ({self.channel}: {self.delivery_status})'
+
+
+class InAppNotification(models.Model):
+    """In-app notification delivered to an authenticated organization user."""
+
+    class Category(models.TextChoices):
+        QUEUE_EVENT = 'QUEUE_EVENT', 'Queue Event'
+        TOKEN_EVENT = 'TOKEN_EVENT', 'Token Event'
+        DELIVERY_ALERT = 'DELIVERY_ALERT', 'Delivery Alert'
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='in_app_notifications',
+    )
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='in_app_notifications',
+    )
+    queue = models.ForeignKey(
+        Queue,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    token = models.ForeignKey(
+        QueueToken,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    event = models.ForeignKey(
+        NotificationEvent,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='in_app_items',
+    )
+    category = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        default=Category.TOKEN_EVENT,
+    )
+    title = models.CharField(max_length=140)
+    message = models.CharField(max_length=255)
+    action_tab = models.CharField(max_length=32, default='queues')
+    is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['-created_at', '-id']
 
     def __str__(self) -> str:
-        return f'{self.token.token_code} - {self.event_type} ({self.delivery_status})'
+        return f'{self.recipient_id}: {self.title}'

@@ -13,8 +13,11 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
+    CustomerNotificationPreference,
+    InAppNotification,
     NotificationEvent,
     Organization,
+    OrganizationNotificationSettings,
     Queue,
     QueueToken,
     ServiceCounter,
@@ -22,7 +25,12 @@ from .models import (
     TokenHistory,
     UserProfile,
 )
-from .notifications import notification_service
+from .notifications import (
+    mask_email,
+    mask_phone_number,
+    normalize_phone_e164,
+    notification_service,
+)
 
 User = get_user_model()
 
@@ -626,6 +634,7 @@ class PublicDigitalTicketSerializer(serializers.ModelSerializer):
     tracking = serializers.SerializerMethodField()
     history = TokenHistorySerializer(many=True, read_only=True)
     notification_capabilities = serializers.SerializerMethodField()
+    notification_preferences = serializers.SerializerMethodField()
 
     class Meta:
         model = QueueToken
@@ -652,6 +661,7 @@ class PublicDigitalTicketSerializer(serializers.ModelSerializer):
             'tracking',
             'history',
             'notification_capabilities',
+            'notification_preferences',
         ]
 
     def get_business_name(self, obj: QueueToken) -> str:
@@ -684,6 +694,10 @@ class PublicDigitalTicketSerializer(serializers.ModelSerializer):
 
     def get_notification_capabilities(self, obj: QueueToken) -> dict:
         return notification_service.get_capabilities()
+
+    def get_notification_preferences(self, obj: QueueToken) -> dict:
+        pref = notification_service.get_or_create_token_preference(obj)
+        return CustomerNotificationPreferenceSerializer(pref).data
 
 
 class PublicQueueDetailSerializer(serializers.ModelSerializer):
@@ -952,6 +966,113 @@ class QueueSerializer(serializers.ModelSerializer):
         return True
 
 
+class CustomerNotificationPreferenceSerializer(serializers.ModelSerializer):
+    """Privacy-safe serializer for customer alert consent and preferences."""
+
+    has_email = serializers.SerializerMethodField()
+    has_phone = serializers.SerializerMethodField()
+    masked_email = serializers.SerializerMethodField()
+    masked_phone = serializers.SerializerMethodField()
+    customer_email = serializers.EmailField(
+        write_only=True, required=False, allow_blank=True
+    )
+    customer_phone = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, max_length=24
+    )
+
+    class Meta:
+        model = CustomerNotificationPreference
+        fields = [
+            'email_opt_in',
+            'sms_opt_in',
+            'queue_status_updates',
+            'approaching_turn_alerts',
+            'token_called_alerts',
+            'has_email',
+            'has_phone',
+            'masked_email',
+            'masked_phone',
+            'customer_email',
+            'customer_phone',
+            'updated_at',
+        ]
+        read_only_fields = ['updated_at']
+
+    def get_has_email(self, obj: CustomerNotificationPreference) -> bool:
+        return bool((obj.token.customer_email or '').strip())
+
+    def get_has_phone(self, obj: CustomerNotificationPreference) -> bool:
+        return bool((obj.token.customer_phone or '').strip())
+
+    def get_masked_email(self, obj: CustomerNotificationPreference) -> str:
+        return mask_email(obj.token.customer_email)
+
+    def get_masked_phone(self, obj: CustomerNotificationPreference) -> str:
+        return mask_phone_number(obj.token.customer_phone)
+
+    def validate(self, attrs):
+        token = self.instance.token if self.instance else None
+        raw_email = attrs.get('customer_email')
+        raw_phone = attrs.get('customer_phone')
+
+        effective_email = (
+            raw_email.strip()
+            if raw_email is not None
+            else (token.customer_email if token else '')
+        )
+        effective_phone = (
+            raw_phone.strip()
+            if raw_phone is not None
+            else (token.customer_phone if token else '')
+        )
+
+        next_email_opt_in = attrs.get(
+            'email_opt_in',
+            self.instance.email_opt_in if self.instance else False,
+        )
+        next_sms_opt_in = attrs.get(
+            'sms_opt_in',
+            self.instance.sms_opt_in if self.instance else False,
+        )
+
+        if next_email_opt_in and not effective_email:
+            raise serializers.ValidationError(
+                {'customer_email': 'Provide an email address to enable Email alerts.'}
+            )
+        if raw_phone is not None and raw_phone.strip():
+            try:
+                attrs['customer_phone'] = normalize_phone_e164(raw_phone)
+                effective_phone = attrs['customer_phone']
+            except ValueError as exc:
+                raise serializers.ValidationError({'customer_phone': str(exc)})
+        elif next_sms_opt_in:
+            if not effective_phone:
+                raise serializers.ValidationError(
+                    {'customer_phone': 'Provide an international phone number to enable SMS alerts.'}
+                )
+            try:
+                normalized_existing = normalize_phone_e164(effective_phone)
+                if token and normalized_existing != token.customer_phone:
+                    attrs['customer_phone'] = normalized_existing
+            except ValueError as exc:
+                raise serializers.ValidationError({'customer_phone': str(exc)})
+        return attrs
+
+    def update(self, instance, validated_data):
+        new_email = validated_data.pop('customer_email', None)
+        new_phone = validated_data.pop('customer_phone', None)
+        token_fields = []
+        if new_email is not None:
+            instance.token.customer_email = new_email.strip()
+            token_fields.append('customer_email')
+        if new_phone is not None:
+            instance.token.customer_phone = new_phone.strip()
+            token_fields.append('customer_phone')
+        if token_fields:
+            instance.token.save(update_fields=token_fields)
+        return super().update(instance, validated_data)
+
+
 class JoinQueueSerializer(serializers.Serializer):
     """Input serializer when a customer joins a virtual queue."""
 
@@ -963,6 +1084,17 @@ class JoinQueueSerializer(serializers.Serializer):
         default='',
         trim_whitespace=True,
     )
+    customer_email = serializers.EmailField(
+        required=False,
+        allow_blank=True,
+        default='',
+        trim_whitespace=True,
+    )
+    email_opt_in = serializers.BooleanField(required=False, default=False)
+    sms_opt_in = serializers.BooleanField(required=False, default=False)
+    queue_status_updates = serializers.BooleanField(required=False, default=True)
+    approaching_turn_alerts = serializers.BooleanField(required=False, default=True)
+    token_called_alerts = serializers.BooleanField(required=False, default=True)
     client_request_id = serializers.CharField(
         max_length=64,
         required=False,
@@ -978,23 +1110,160 @@ class JoinQueueSerializer(serializers.Serializer):
             raise serializers.ValidationError('Customer name cannot be empty.')
         return cleaned
 
+    def validate(self, attrs):
+        email = (attrs.get('customer_email') or '').strip()
+        phone = (attrs.get('customer_phone') or '').strip()
+        attrs['customer_email'] = email
+        attrs['customer_phone'] = phone
+
+        if attrs.get('email_opt_in') and not email:
+            raise serializers.ValidationError(
+                {'customer_email': 'Email address is required when Email notifications are enabled.'}
+            )
+        if attrs.get('sms_opt_in'):
+            if not phone:
+                raise serializers.ValidationError(
+                    {'customer_phone': 'Phone number is required when SMS notifications are enabled.'}
+                )
+            try:
+                attrs['customer_phone'] = normalize_phone_e164(phone)
+            except ValueError as exc:
+                raise serializers.ValidationError({'customer_phone': str(exc)})
+        elif phone:
+            try:
+                attrs['customer_phone'] = normalize_phone_e164(phone)
+            except ValueError:
+                # Preserve tolerant formatting if customer did not opt in to SMS delivery
+                pass
+        return attrs
+
 
 class NotificationEventSerializer(serializers.ModelSerializer):
-    """Serializer for recorded customer notification events (PII-free)."""
+    """Serializer for recorded customer notification events & delivery monitoring (PII-free)."""
 
-    token_code = serializers.CharField(source='token.token_code', read_only=True)
+    token_code = serializers.CharField(source='token.token_code', read_only=True, default='')
     queue_name = serializers.CharField(source='queue.name', read_only=True)
+    retry_eligible = serializers.SerializerMethodField()
 
     class Meta:
         model = NotificationEvent
         fields = [
             'id',
+            'organization',
             'token_code',
             'queue_name',
             'event_type',
             'channel',
             'delivery_status',
             'provider_name',
+            'provider_message_id',
+            'subject',
+            'message_preview',
             'detail_message',
+            'failure_reason',
+            'attempt_count',
+            'max_attempts',
+            'next_retry_at',
+            'last_attempt_at',
+            'retry_eligible',
             'created_at',
         ]
+
+    def get_retry_eligible(self, obj: NotificationEvent) -> bool:
+        return (
+            obj.channel in (NotificationEvent.Channel.EMAIL, NotificationEvent.Channel.SMS)
+            and obj.delivery_status
+            in (
+                NotificationEvent.DeliveryStatus.FAILED,
+                NotificationEvent.DeliveryStatus.NOT_CONFIGURED,
+            )
+            and obj.attempt_count < obj.max_attempts
+        )
+
+
+class InAppNotificationSerializer(serializers.ModelSerializer):
+    """Serializer for authenticated user in-app notification center items."""
+
+    queue_name = serializers.CharField(source='queue.name', read_only=True, default='')
+    token_code = serializers.CharField(source='token.token_code', read_only=True, default='')
+
+    class Meta:
+        model = InAppNotification
+        fields = [
+            'id',
+            'organization',
+            'queue',
+            'queue_name',
+            'token_code',
+            'category',
+            'title',
+            'message',
+            'action_tab',
+            'is_read',
+            'read_at',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class OrganizationNotificationSettingsSerializer(serializers.ModelSerializer):
+    """Business notification channel, event, and retry settings (no secrets exposed)."""
+
+    organization_name = serializers.CharField(source='organization.name', read_only=True)
+    provider_capabilities = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrganizationNotificationSettings
+        fields = [
+            'id',
+            'organization',
+            'organization_name',
+            'email_enabled',
+            'sms_enabled',
+            'in_app_enabled',
+            'enabled_events',
+            'approaching_turn_threshold',
+            'max_retry_attempts',
+            'retry_backoff_seconds',
+            'provider_capabilities',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'organization', 'organization_name', 'provider_capabilities', 'updated_at']
+
+    def validate_approaching_turn_threshold(self, value: int) -> int:
+        if value < 0 or value > 10:
+            raise serializers.ValidationError('Approaching turn threshold must be between 0 and 10.')
+        return value
+
+    def validate_max_retry_attempts(self, value: int) -> int:
+        if value < 1 or value > 10:
+            raise serializers.ValidationError('Max retry attempts must be between 1 and 10.')
+        return value
+
+    def validate_retry_backoff_seconds(self, value: int) -> int:
+        if value < 10 or value > 3600:
+            raise serializers.ValidationError('Retry backoff must be between 10 and 3600 seconds.')
+        return value
+
+    def validate_enabled_events(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('enabled_events must be a mapping of channel to event list.')
+        valid_channels = {'EMAIL', 'SMS', 'IN_APP'}
+        valid_events = {choice[0] for choice in NotificationEvent.EventType.choices}
+        cleaned = {}
+        for ch, ev_list in value.items():
+            if ch not in valid_channels:
+                raise serializers.ValidationError(f'Unsupported notification channel "{ch}".')
+            if not isinstance(ev_list, list):
+                raise serializers.ValidationError(f'Events for "{ch}" must be a list.')
+            deduped = []
+            for ev in ev_list:
+                if ev not in valid_events:
+                    raise serializers.ValidationError(f'Unsupported notification event "{ev}".')
+                if ev not in deduped:
+                    deduped.append(ev)
+            cleaned[ch] = deduped
+        return cleaned
+
+    def get_provider_capabilities(self, obj: OrganizationNotificationSettings) -> dict:
+        return notification_service.get_capabilities()

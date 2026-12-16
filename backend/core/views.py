@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import (
+    CustomerNotificationPreference,
     NotificationEvent,
     Organization,
     Queue,
@@ -57,6 +58,7 @@ def _issue_queue_token(queue_lookup: dict, validated_data: dict) -> tuple[QueueT
     """Atomically issue a sequential token or return existing token for duplicate submissions."""
     customer_name = validated_data['customer_name']
     customer_phone = validated_data.get('customer_phone', '')
+    customer_email = validated_data.get('customer_email', '')
     raw_request_id = validated_data.get('client_request_id')
     client_request_id = raw_request_id.strip() if raw_request_id else None
     if client_request_id == '':
@@ -134,6 +136,15 @@ def _issue_queue_token(queue_lookup: dict, validated_data: dict) -> tuple[QueueT
             token_code=token_code,
             customer_name=customer_name,
             customer_phone=customer_phone,
+            customer_email=customer_email,
+        )
+        CustomerNotificationPreference.objects.create(
+            token=token,
+            email_opt_in=bool(validated_data.get('email_opt_in', False)),
+            sms_opt_in=bool(validated_data.get('sms_opt_in', False)),
+            queue_status_updates=bool(validated_data.get('queue_status_updates', True)),
+            approaching_turn_alerts=bool(validated_data.get('approaching_turn_alerts', True)),
+            token_called_alerts=bool(validated_data.get('token_called_alerts', True)),
         )
         TokenHistory.objects.create(
             token=token,
@@ -142,6 +153,7 @@ def _issue_queue_token(queue_lookup: dict, validated_data: dict) -> tuple[QueueT
             to_status=QueueToken.Status.WAITING,
             note=f'Joined queue {queue.name}',
         )
+        notification_service.handle_queue_joined(token)
 
     return token, False
 
@@ -448,10 +460,20 @@ class QueuePauseView(APIView):
             Queue.objects.select_related('organization', 'counter'), pk=pk
         )
         self.check_object_permissions(request, queue)
-        queue.status = Queue.Status.PAUSED
-        queue.save(update_fields=['status', 'updated_at'])
+        with transaction.atomic():
+            locked = get_object_or_404(
+                Queue.objects.select_related('organization', 'counter').select_for_update(),
+                pk=pk,
+            )
+            prev_status = locked.status
+            locked.status = Queue.Status.PAUSED
+            locked.save(update_fields=['status', 'updated_at'])
+            if prev_status != Queue.Status.PAUSED:
+                notification_service.handle_queue_status_changed(
+                    locked, Queue.Status.PAUSED
+                )
         return Response(
-            QueueSerializer(queue, context={'request': request}).data,
+            QueueSerializer(locked, context={'request': request}).data,
             status=status.HTTP_200_OK,
         )
 
@@ -466,10 +488,20 @@ class QueueResumeView(APIView):
             Queue.objects.select_related('organization', 'counter'), pk=pk
         )
         self.check_object_permissions(request, queue)
-        queue.status = Queue.Status.OPEN
-        queue.save(update_fields=['status', 'updated_at'])
+        with transaction.atomic():
+            locked = get_object_or_404(
+                Queue.objects.select_related('organization', 'counter').select_for_update(),
+                pk=pk,
+            )
+            prev_status = locked.status
+            locked.status = Queue.Status.OPEN
+            locked.save(update_fields=['status', 'updated_at'])
+            if prev_status != Queue.Status.OPEN:
+                notification_service.handle_queue_status_changed(
+                    locked, Queue.Status.OPEN
+                )
         return Response(
-            QueueSerializer(queue, context={'request': request}).data,
+            QueueSerializer(locked, context={'request': request}).data,
             status=status.HTTP_200_OK,
         )
 
@@ -613,6 +645,7 @@ class CallNextTokenView(APIView):
                 next_waiting,
                 NotificationEvent.EventType.TOKEN_CALLED,
             )
+            notification_service.check_and_notify_approaching_turns(queue)
 
         return Response(
             {
@@ -674,6 +707,7 @@ class SkipTokenView(APIView):
                 locked,
                 NotificationEvent.EventType.TOKEN_SKIPPED,
             )
+            notification_service.check_and_notify_approaching_turns(locked.queue)
 
         return Response(
             {
@@ -820,6 +854,7 @@ class CompleteTokenView(APIView):
                 locked,
                 NotificationEvent.EventType.TOKEN_COMPLETED,
             )
+            notification_service.check_and_notify_approaching_turns(locked.queue)
 
         return Response(
             {
