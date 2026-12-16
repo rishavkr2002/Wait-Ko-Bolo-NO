@@ -2,6 +2,12 @@
 
 from django.urls import path
 
+from .analytics_views import (
+    AnalyticsExportView,
+    AnalyticsOverviewView,
+    AnalyticsPerformanceView,
+    AnalyticsTrendsView,
+)
 from .auth_views import CurrentUserView, LoginView, LogoutView, RegisterView
 from .views import (
     CallNextTokenView,
@@ -119,5 +125,26 @@ urlpatterns = [
         'notifications/',
         NotificationStatusView.as_view(),
         name='notification-status',
+    ),
+    # Step 7: Analytics & Business Intelligence
+    path(
+        'analytics/overview/',
+        AnalyticsOverviewView.as_view(),
+        name='analytics-overview',
+    ),
+    path(
+        'analytics/trends/',
+        AnalyticsTrendsView.as_view(),
+        name='analytics-trends',
+    ),
+    path(
+        'analytics/performance/',
+        AnalyticsPerformanceView.as_view(),
+        name='analytics-performance',
+    ),
+    path(
+        'analytics/export/',
+        AnalyticsExportView.as_view(),
+        name='analytics-export',
     ),
 ]

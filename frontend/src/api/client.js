@@ -76,6 +76,21 @@ async function request(path, options = {}) {
   return data
 }
 
+function buildAnalyticsParams(organizationId, filter = {}) {
+  const params = new URLSearchParams()
+  if (organizationId) {
+    params.set('organization', String(organizationId))
+  }
+  if (filter.preset) {
+    params.set('preset', filter.preset)
+  }
+  if (filter.preset === 'custom') {
+    if (filter.startDate) params.set('start_date', filter.startDate)
+    if (filter.endDate) params.set('end_date', filter.endDate)
+  }
+  return params
+}
+
 export const apiClient = {
   getHealth: () => request('/api/health/'),
   register: (payload) =>
@@ -223,4 +238,61 @@ export const apiClient = {
         : `/api/public/display/${encodeURIComponent(orgSlug)}/`,
       { skipAuth: true }
     ),
+  getAnalyticsOverview: (organizationId, filter = {}) => {
+    const qs = buildAnalyticsParams(organizationId, filter).toString()
+    return request(`/api/analytics/overview/?${qs}`)
+  },
+  getAnalyticsTrends: (organizationId, filter = {}) => {
+    const qs = buildAnalyticsParams(organizationId, filter).toString()
+    return request(`/api/analytics/trends/?${qs}`)
+  },
+  getAnalyticsPerformance: (organizationId, filter = {}) => {
+    const qs = buildAnalyticsParams(organizationId, filter).toString()
+    return request(`/api/analytics/performance/?${qs}`)
+  },
+  downloadAnalyticsReport: async (
+    organizationId,
+    reportType,
+    exportFormat,
+    filter = {}
+  ) => {
+    const params = buildAnalyticsParams(organizationId, filter)
+    params.set('report', reportType)
+    params.set('export_format', exportFormat)
+
+    const token = getStoredToken()
+    const headers = {}
+    if (token) {
+      headers.Authorization = `Token ${token}`
+    }
+
+    const response = await fetch(
+      `${API_BASE_URL}/api/analytics/export/?${params.toString()}`,
+      { headers }
+    )
+    if (!response.ok) {
+      const errData = await response.json().catch(() => null)
+      const err = new Error(
+        extractErrorMessage(errData, response.status)
+      )
+      err.status = response.status
+      throw err
+    }
+
+    const blob = await response.blob()
+    const disposition = response.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename="?([^"]+)"?/)
+    const filename =
+      match?.[1] || `wkbn-${reportType}.${exportFormat}`
+
+    const objectUrl = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(objectUrl)
+    return filename
+  },
 }

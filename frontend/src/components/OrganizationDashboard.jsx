@@ -90,6 +90,13 @@ export function OrganizationDashboard({
                 <button
                   type="button"
                   className="btn btn-outline-dark btn-sm"
+                  onClick={() => onNavigateTab('analytics')}
+                >
+                  Analytics
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-dark btn-sm"
                   onClick={() => onNavigateTab('profile')}
                 >
                   Edit Profile

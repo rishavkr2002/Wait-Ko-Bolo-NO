@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { apiClient } from '../api/client'
 import { navigateToPath } from '../utils/publicUrl'
+import { AnalyticsDashboard } from './AnalyticsDashboard'
 import { BrandLogo } from './BrandLogo'
 import { BusinessOnboarding } from './BusinessOnboarding'
 import { CounterManagement } from './CounterManagement'
@@ -474,6 +475,14 @@ export function QueueWorkspace({
             <nav className="sidebar-nav">
               <button
                 type="button"
+                className={`sidebar-nav-btn ${effectiveTab === 'analytics' ? 'active' : ''}`}
+                onClick={() => handleTabChange('analytics')}
+                disabled={!activeOrganization}
+              >
+                <span>Analytics &amp; Reports</span>
+              </button>
+              <button
+                type="button"
                 className={`sidebar-nav-btn ${effectiveTab === 'staff' ? 'active' : ''}`}
                 onClick={() => handleTabChange('staff')}
                 disabled={!activeOrganization}
@@ -654,6 +663,12 @@ export function QueueWorkspace({
             notifications={notifications}
             loadingQueues={loadingQueues}
             onNavigateTab={handleTabChange}
+          />
+        ) : effectiveTab === 'analytics' && activeOrganization ? (
+          <AnalyticsDashboard
+            key={activeOrganization.id}
+            organization={activeOrganization}
+            onUnauthorized={onUnauthorized}
           />
         ) : effectiveTab === 'counters' && activeOrganization ? (
           <CounterManagement

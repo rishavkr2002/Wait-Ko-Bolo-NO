@@ -3,12 +3,14 @@
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connections
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
@@ -19,6 +21,8 @@ from .models import (
     Queue,
     QueueToken,
     ServiceCounter,
+    StaffMember,
+    TokenHistory,
 )
 
 User = get_user_model()
@@ -1279,4 +1283,418 @@ class LiveCustomerExperienceTests(APITestCase):
         self.assertEqual(
             self.client.get(reverse('notification-status')).status_code,
             status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+class AnalyticsAndReportingTests(APITestCase):
+    def setUp(self):
+        self.owner_a = User.objects.create_user(
+            username='analytics_a@wkbn.test',
+            email='analytics_a@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.token_a, _ = Token.objects.get_or_create(user=self.owner_a)
+        self.org_a = Organization.objects.create(
+            owner=self.owner_a,
+            name='Analytics Care Center',
+            category='Healthcare',
+        )
+
+        self.owner_b = User.objects.create_user(
+            username='analytics_b@wkbn.test',
+            email='analytics_b@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.token_b, _ = Token.objects.get_or_create(user=self.owner_b)
+        self.org_b = Organization.objects.create(
+            owner=self.owner_b,
+            name='Other Org Labs',
+            category='Retail',
+        )
+
+        self.staff_user = User.objects.create_user(
+            username='staff_an@wkbn.test',
+            email='staff_an@wkbn.test',
+            password='StaffPassword123!',
+        )
+        self.staff_token, _ = Token.objects.get_or_create(user=self.staff_user)
+        self.staff = StaffMember.objects.create(
+            organization=self.org_a,
+            user=self.staff_user,
+            full_name='Dr. Meera',
+            email='staff_an@wkbn.test',
+            role=StaffMember.Role.COUNTER_STAFF,
+        )
+
+        self.counter_1 = ServiceCounter.objects.create(
+            organization=self.org_a,
+            name='Counter A1',
+            is_active=True,
+        )
+        self.counter_2 = ServiceCounter.objects.create(
+            organization=self.org_a,
+            name='Counter A2',
+            is_active=True,
+        )
+        self.staff.counters.add(self.counter_1)
+
+        self.queue_1 = Queue.objects.create(
+            organization=self.org_a,
+            counter=self.counter_1,
+            name='Diagnostics',
+            code_prefix='DIA',
+            max_capacity=10,
+            avg_service_minutes=5,
+        )
+        self.queue_2 = Queue.objects.create(
+            organization=self.org_a,
+            counter=self.counter_2,
+            name='Pharmacy',
+            code_prefix='PHM',
+            max_capacity=5,
+            avg_service_minutes=4,
+        )
+        self.queue_b = Queue.objects.create(
+            organization=self.org_b,
+            name='Org B Queue',
+            code_prefix='OB',
+        )
+
+        self.tz = timezone.get_current_timezone()
+        self.today = timezone.localdate()
+        self.yesterday = self.today - timedelta(days=1)
+        self.ten_days_ago = self.today - timedelta(days=10)
+
+        # Create realistic database tokens across dates with exact timestamps
+        # Token 1 (Today 10:00): Wait = 6 min, Service = 4 min, COMPLETED by staff_user at counter_1
+        t1_join = timezone.make_aware(datetime.combine(self.today, time(10, 0)), self.tz)
+        self.t1 = self._create_token_with_timestamps(
+            queue=self.queue_1,
+            num=1,
+            code='DIA-001',
+            name='Patient 1',
+            phone='+91 98000 11111',
+            status=QueueToken.Status.COMPLETED,
+            counter=self.counter_1,
+            joined_at=t1_join,
+            served_at=t1_join + timedelta(minutes=6),
+            completed_at=t1_join + timedelta(minutes=10),
+        )
+        self._log_history(self.t1, TokenHistory.Action.CALLED, self.staff_user, self.counter_1, t1_join + timedelta(minutes=6))
+        self._log_history(self.t1, TokenHistory.Action.COMPLETED, self.staff_user, self.counter_1, t1_join + timedelta(minutes=10))
+
+        # Token 2 (Today 10:30): Wait = 10 min, SKIPPED by staff_user at counter_1
+        t2_join = timezone.make_aware(datetime.combine(self.today, time(10, 30)), self.tz)
+        self.t2 = self._create_token_with_timestamps(
+            queue=self.queue_1,
+            num=2,
+            code='DIA-002',
+            name='Patient 2',
+            phone='+91 98000 22222',
+            status=QueueToken.Status.SKIPPED,
+            counter=self.counter_1,
+            joined_at=t2_join,
+            served_at=t2_join + timedelta(minutes=10),
+            skipped_at=t2_join + timedelta(minutes=11),
+        )
+        self._log_history(self.t2, TokenHistory.Action.CALLED, self.staff_user, self.counter_1, t2_join + timedelta(minutes=10))
+        self._log_history(self.t2, TokenHistory.Action.SKIPPED, self.staff_user, self.counter_1, t2_join + timedelta(minutes=11))
+
+        # Token 3 (Yesterday 14:00): Wait = 2 min, Service = 8 min, COMPLETED by owner_a at counter_2 (not staff_user)
+        t3_join = timezone.make_aware(datetime.combine(self.yesterday, time(14, 0)), self.tz)
+        self.t3 = self._create_token_with_timestamps(
+            queue=self.queue_2,
+            num=1,
+            code='PHM-001',
+            name='Patient 3',
+            phone='',
+            status=QueueToken.Status.COMPLETED,
+            counter=self.counter_2,
+            joined_at=t3_join,
+            served_at=t3_join + timedelta(minutes=2),
+            completed_at=t3_join + timedelta(minutes=10),
+        )
+        self._log_history(self.t3, TokenHistory.Action.CALLED, self.owner_a, self.counter_2, t3_join + timedelta(minutes=2))
+        self._log_history(self.t3, TokenHistory.Action.COMPLETED, self.owner_a, self.counter_2, t3_join + timedelta(minutes=10))
+
+        # Token 4 (10 days ago, CANCELLED, legacy unattributed without actor history)
+        t4_join = timezone.make_aware(datetime.combine(self.ten_days_ago, time(9, 15)), self.tz)
+        self.t4 = self._create_token_with_timestamps(
+            queue=self.queue_2,
+            num=2,
+            code='PHM-002',
+            name='Patient 4',
+            phone='',
+            status=QueueToken.Status.CANCELLED,
+            counter=None,
+            joined_at=t4_join,
+        )
+
+        # Token 5 (Today 11:00, live WAITING in queue_1)
+        t5_join = timezone.make_aware(datetime.combine(self.today, time(11, 0)), self.tz)
+        self.t5 = self._create_token_with_timestamps(
+            queue=self.queue_1,
+            num=3,
+            code='DIA-003',
+            name='Patient 5',
+            phone='',
+            status=QueueToken.Status.WAITING,
+            counter=None,
+            joined_at=t5_join,
+        )
+
+        # Org B token (must never appear in Org A analytics)
+        self._create_token_with_timestamps(
+            queue=self.queue_b,
+            num=1,
+            code='OB-001',
+            name='Org B Customer',
+            phone='',
+            status=QueueToken.Status.COMPLETED,
+            counter=None,
+            joined_at=t1_join,
+            served_at=t1_join + timedelta(minutes=1),
+            completed_at=t1_join + timedelta(minutes=3),
+        )
+
+        self.overview_url = reverse('analytics-overview')
+        self.trends_url = reverse('analytics-trends')
+        self.perf_url = reverse('analytics-performance')
+        self.export_url = reverse('analytics-export')
+
+    def _create_token_with_timestamps(
+        self,
+        *,
+        queue,
+        num,
+        code,
+        name,
+        phone,
+        status,
+        counter,
+        joined_at,
+        served_at=None,
+        skipped_at=None,
+        completed_at=None,
+    ):
+        tok = QueueToken.objects.create(
+            queue=queue,
+            token_number=num,
+            token_code=code,
+            customer_name=name,
+            customer_phone=phone,
+            status=status,
+            served_by_counter=counter,
+            served_at=served_at,
+            skipped_at=skipped_at,
+            completed_at=completed_at,
+        )
+        QueueToken.objects.filter(pk=tok.pk).update(joined_at=joined_at)
+        tok.refresh_from_db()
+        return tok
+
+    def _log_history(self, token, action, actor, counter, created_at):
+        h = TokenHistory.objects.create(
+            token=token,
+            action=action,
+            actor=actor,
+            counter=counter,
+            from_status='',
+            to_status=token.status,
+        )
+        TokenHistory.objects.filter(pk=h.pk).update(created_at=created_at)
+        return h
+
+    def test_overview_summary_and_date_filtering(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+
+        # Today: t1 (COMPLETED, wait 6, svc 4), t2 (SKIPPED, wait 10), t5 (WAITING)
+        today_res = self.client.get(
+            f'{self.overview_url}?organization={self.org_a.pk}&preset=today'
+        )
+        self.assertEqual(today_res.status_code, status.HTTP_200_OK)
+        live = today_res.data['live_snapshot']
+        period = today_res.data['period_summary']
+        self.assertEqual(live['waiting_now'], 1)
+        self.assertEqual(live['serving_now'], 0)
+        self.assertEqual(live['active_queues'], 2)
+        self.assertEqual(live['active_counters'], 2)
+
+        self.assertEqual(period['total_tokens'], 3)
+        self.assertEqual(period['completed_tokens'], 1)
+        self.assertEqual(period['skipped_tokens'], 1)
+        self.assertEqual(period['waiting_tokens'], 1)
+        self.assertEqual(period['completion_rate_percent'], 33.3)
+        # Avg wait: (6 + 10) / 2 = 8.0m, Max wait = 10.0m, Avg service = 4.0m
+        self.assertEqual(period['average_waiting_minutes'], 8.0)
+        self.assertEqual(period['max_waiting_minutes'], 10.0)
+        self.assertEqual(period['average_service_minutes'], 4.0)
+
+        # Yesterday: t3 (COMPLETED, wait 2, svc 8)
+        yest_res = self.client.get(
+            f'{self.overview_url}?organization={self.org_a.pk}&preset=yesterday'
+        )
+        self.assertEqual(yest_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(yest_res.data['period_summary']['total_tokens'], 1)
+        self.assertEqual(yest_res.data['period_summary']['average_waiting_minutes'], 2.0)
+        self.assertEqual(yest_res.data['period_summary']['average_service_minutes'], 8.0)
+        # Live snapshot still shows waiting_now=1 regardless of yesterday filter!
+        self.assertEqual(yest_res.data['live_snapshot']['waiting_now'], 1)
+
+        # Custom 30-day range includes t4 (CANCELLED)
+        start_30 = (self.today - timedelta(days=29)).isoformat()
+        end_30 = self.today.isoformat()
+        custom_res = self.client.get(
+            f'{self.overview_url}?organization={self.org_a.pk}&preset=custom&start_date={start_30}&end_date={end_30}'
+        )
+        self.assertEqual(custom_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(custom_res.data['period_summary']['total_tokens'], 5)
+        self.assertEqual(custom_res.data['period_summary']['cancelled_tokens'], 1)
+
+    def test_trends_peak_hours_and_busiest_days(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        res = self.client.get(
+            f'{self.trends_url}?organization={self.org_a.pk}&preset=last_7_days'
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        # Daily: yesterday (1) and today (3)
+        self.assertEqual(len(res.data['daily']), 2)
+        self.assertGreaterEqual(len(res.data['weekly']), 1)
+        self.assertGreaterEqual(len(res.data['monthly']), 1)
+
+        # Hour 10:00 has 2 tokens (t1 + t2) -> busiest hour
+        busiest_hours = [h['hour'] for h in res.data['busiest_hours']]
+        self.assertIn(10, busiest_hours)
+        # Quiet hours (1 token): 11:00 and 14:00
+        quiet_hours = [h['hour'] for h in res.data['quiet_hours']]
+        self.assertEqual(sorted(quiet_hours), [11, 14])
+        # Today has 3 tokens vs yesterday 1 -> busiest day matches today's weekday
+        today_django_weekday = (self.today.isoweekday() % 7) + 1
+        self.assertEqual(res.data['busiest_days'][0]['weekday'], today_django_weekday)
+        self.assertGreater(len(res.data['arrival_heatmap']), 0)
+
+    def test_counter_staff_and_queue_performance(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        res = self.client.get(
+            f'{self.perf_url}?organization={self.org_a.pk}&preset=last_30_days'
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        # Counter performance
+        counters_by_name = {c['name']: c for c in res.data['counters']}
+        c1 = counters_by_name['Counter A1']
+        self.assertEqual(c1['tokens_handled'], 2)
+        self.assertEqual(c1['completed_tokens'], 1)
+        self.assertEqual(c1['skipped_tokens'], 1)
+        self.assertEqual(c1['average_waiting_minutes'], 8.0)
+        self.assertEqual(c1['average_service_minutes'], 4.0)
+        self.assertEqual(c1['current_workload'], 1)
+
+        c2 = counters_by_name['Counter A2']
+        self.assertEqual(c2['tokens_handled'], 1)
+        self.assertEqual(c2['completed_tokens'], 1)
+        self.assertEqual(c2['average_service_minutes'], 8.0)
+
+        # Staff performance (staff_user handled t1 + t2; owner_a handled t3; t4 unattributed)
+        staff_row = res.data['staff'][0]
+        self.assertEqual(staff_row['full_name'], 'Dr. Meera')
+        self.assertEqual(staff_row['tokens_handled'], 2)
+        self.assertEqual(staff_row['completed_tokens'], 1)
+        self.assertEqual(staff_row['skipped_tokens'], 1)
+        self.assertEqual(staff_row['average_service_minutes'], 4.0)
+
+        attribution = res.data['staff_attribution']
+        self.assertEqual(attribution['owner_handled_tokens'], 1)
+        self.assertEqual(attribution['unattributed_tokens_count'], 1)
+
+        # Queue performance
+        queues_by_name = {q['name']: q for q in res.data['queues']}
+        q1 = queues_by_name['Diagnostics']
+        self.assertEqual(q1['total_joined'], 3)
+        self.assertEqual(q1['completed'], 1)
+        self.assertEqual(q1['skipped'], 1)
+        self.assertEqual(q1['waiting'], 1)
+        self.assertEqual(q1['max_waiting_minutes'], 10.0)
+        self.assertEqual(q1['capacity_utilization_percent'], 10.0)
+
+    def test_csv_and_pdf_exports_and_empty_reports(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        for report in (
+            'token_history',
+            'queue_performance',
+            'counter_performance',
+            'staff_performance',
+            'period_summary',
+        ):
+            csv_res = self.client.get(
+                f'{self.export_url}?organization={self.org_a.pk}&report={report}&export_format=csv&preset=last_30_days'
+            )
+            self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
+            self.assertIn('text/csv', csv_res['Content-Type'])
+            csv_text = csv_res.content.decode('utf-8')
+            self.assertNotIn('98000', csv_text)  # No customer phone exposed
+
+            pdf_res = self.client.get(
+                f'{self.export_url}?organization={self.org_a.pk}&report={report}&export_format=pdf&preset=last_30_days'
+            )
+            self.assertEqual(pdf_res.status_code, status.HTTP_200_OK)
+            self.assertEqual(pdf_res['Content-Type'], 'application/pdf')
+            self.assertTrue(pdf_res.content.startswith(b'%PDF-1.4'))
+            self.assertIn(b'%%EOF', pdf_res.content)
+            self.assertIn(b'Analytics Care Center', pdf_res.content)
+
+        # Empty period report (far past date range)
+        past_start = '2020-01-01'
+        past_end = '2020-01-07'
+        empty_overview = self.client.get(
+            f'{self.overview_url}?organization={self.org_a.pk}&preset=custom&start_date={past_start}&end_date={past_end}'
+        )
+        self.assertEqual(empty_overview.status_code, status.HTTP_200_OK)
+        self.assertEqual(empty_overview.data['period_summary']['total_tokens'], 0)
+        self.assertIsNone(empty_overview.data['period_summary']['average_waiting_minutes'])
+
+        empty_pdf = self.client.get(
+            f'{self.export_url}?organization={self.org_a.pk}&report=token_history&export_format=pdf&preset=custom&start_date={past_start}&end_date={past_end}'
+        )
+        self.assertEqual(empty_pdf.status_code, status.HTTP_200_OK)
+        self.assertIn(b'No records matched the selected reporting period.', empty_pdf.content)
+
+    def test_invalid_date_ranges_unauthorized_and_cross_org_isolation(self):
+        # Unauthenticated rejected
+        self.client.credentials()
+        for url in (self.overview_url, self.trends_url, self.perf_url, self.export_url):
+            self.assertEqual(self.client.get(url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Staff user (non-owner) rejected from owner analytics & exports
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.staff_token}')
+        self.assertEqual(
+            self.client.get(f'{self.overview_url}?organization={self.org_a.pk}').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Owner B cannot access Owner A's analytics or exports
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_b}')
+        for url in (self.overview_url, self.trends_url, self.perf_url, self.export_url):
+            self.assertEqual(
+                self.client.get(f'{url}?organization={self.org_a.pk}').status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        # Invalid date ranges return 400
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        self.assertEqual(
+            self.client.get(f'{self.overview_url}?organization={self.org_a.pk}&preset=invalid').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.get(
+                f'{self.overview_url}?organization={self.org_a.pk}&preset=custom&start_date=2026-12-10&end_date=2026-12-01'
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.get(
+                f'{self.overview_url}?organization={self.org_a.pk}&preset=custom&start_date=bad-date&end_date=2026-12-10'
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
         )
