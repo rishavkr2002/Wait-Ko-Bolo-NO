@@ -18,7 +18,12 @@ from .serializers import (
     NotificationEventSerializer,
     OrganizationNotificationSettingsSerializer,
 )
-from .throttles import PublicTrackRateThrottle
+from .throttles import (
+    NotificationRetryThrottle,
+    PublicPreferencesWriteThrottle,
+    PublicTrackRateThrottle,
+    SensitiveWriteThrottle,
+)
 
 
 def _resolve_authorized_org(request, org_id_raw: str | int | None) -> Organization:
@@ -152,6 +157,11 @@ class OrganizationNotificationSettingsView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    def get_throttles(self):
+        if self.request.method != 'GET':
+            return [SensitiveWriteThrottle()]
+        return super().get_throttles()
+
     def get(self, request):
         org = _resolve_authorized_org(
             request, request.query_params.get('organization')
@@ -179,6 +189,7 @@ class RetryNotificationEventView(APIView):
     """Safely retry a failed or previously unconfigured delivery event."""
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [NotificationRetryThrottle]
 
     def post(self, request, pk: int):
         event = get_object_or_404(
@@ -206,7 +217,11 @@ class PublicTokenPreferencesView(APIView):
     """Public customer endpoint for reading/updating alert consent by tracking UUID."""
 
     permission_classes = [AllowAny]
-    throttle_classes = [PublicTrackRateThrottle]
+
+    def get_throttles(self):
+        if self.request.method in ('PATCH', 'PUT', 'POST'):
+            return [PublicPreferencesWriteThrottle()]
+        return [PublicTrackRateThrottle()]
 
     def get(self, request, tracking_token):
         token = get_object_or_404(

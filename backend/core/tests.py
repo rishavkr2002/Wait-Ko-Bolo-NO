@@ -10,6 +10,7 @@ from datetime import datetime, time, timedelta
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import connections, transaction
@@ -39,6 +40,8 @@ User = get_user_model()
 
 class AuthenticationAndOwnershipTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.register_url = reverse('auth-register')
         self.login_url = reverse('auth-login')
         self.logout_url = reverse('auth-logout')
@@ -315,6 +318,8 @@ class FoundationAPITests(APITestCase):
 
 class OrganizationManagementTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.register_url = reverse('auth-register')
         self.org_list_url = reverse('organization-list-create')
         self.queue_list_url = reverse('queue-list-create')
@@ -527,6 +532,8 @@ class OrganizationManagementTests(APITestCase):
 
 class AdvancedQueueManagementTests(APITestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.register_url = reverse('auth-register')
         self.login_url = reverse('auth-login')
         self.counter_list_url = reverse('counter-list-create')
@@ -2269,3 +2276,213 @@ class NotificationTransactionSafetyTests(TransactionTestCase):
                 mock_mail_send.assert_not_called()
                 self.assertEqual(NotificationEvent.objects.filter(token=self.token).count(), 0)
                 self.assertEqual(InAppNotification.objects.filter(token=self.token).count(), 0)
+
+
+class Step9SecurityAndProductionTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.owner_a = User.objects.create_user(
+            username='sec_a@wkbn.test',
+            email='sec_a@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.token_a = Token.objects.create(user=self.owner_a).key
+        self.owner_b = User.objects.create_user(
+            username='sec_b@wkbn.test',
+            email='sec_b@wkbn.test',
+            password='StrongPassword123!',
+        )
+        self.token_b = Token.objects.create(user=self.owner_b).key
+
+        self.org_a = Organization.objects.create(owner=self.owner_a, name='Alpha Clinic')
+        self.org_b = Organization.objects.create(owner=self.owner_b, name='Beta Clinic')
+        self.counter_a = ServiceCounter.objects.create(
+            organization=self.org_a, name='Counter A1', is_active=True
+        )
+        self.queue_a = Queue.objects.create(
+            organization=self.org_a,
+            counter=self.counter_a,
+            name='Alpha Triage',
+            code_prefix='ALP',
+            status=Queue.Status.OPEN,
+            is_active=True,
+        )
+        self.token_obj = QueueToken.objects.create(
+            queue=self.queue_a,
+            token_number=1,
+            token_code='ALP-001',
+            customer_name='Secret Guest',
+            customer_phone='+919800001111',
+            customer_email='secret@example.com',
+        )
+
+    def test_token_tracking_enumeration_and_bola_hardening(self):
+        # Unauthenticated numeric ID lookup blocked (404)
+        self.client.credentials()
+        res_num = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': str(self.token_obj.pk)})
+        )
+        self.assertEqual(res_num.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Unauthenticated token_code lookup strips tracking_token UUID, IDs, phone, email
+        res_code = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': 'ALP-001'})
+        )
+        self.assertEqual(res_code.status_code, status.HTTP_200_OK)
+        self.assertNotIn('tracking_token', res_code.data)
+        self.assertNotIn('tracking_path', res_code.data)
+        self.assertNotIn('tracking_url', res_code.data)
+        self.assertNotIn('id', res_code.data)
+        self.assertNotIn('customer_phone', res_code.data)
+        self.assertNotIn('customer_email', res_code.data)
+
+        # Authenticated cross-organization user cannot view Org A's token by code or ID
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_b}')
+        res_b_id = self.client.get(
+            reverse('token-tracking', kwargs={'identifier': str(self.token_obj.pk)})
+        )
+        self.assertEqual(res_b_id.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_file_upload_security_rejects_malicious_svg_and_spoofed_png(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        detail_url = reverse('organization-detail', kwargs={'pk': self.org_a.pk})
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            with override_settings(MEDIA_ROOT=media_dir, WKBN_SERVE_MEDIA_DIRECTLY=True):
+                # 1. Reject SVG containing <script>
+                evil_svg = SimpleUploadedFile(
+                    'xss.svg',
+                    b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+                    content_type='image/svg+xml',
+                )
+                r1 = self.client.patch(detail_url, {'logo_file': evil_svg}, format='multipart')
+                self.assertEqual(r1.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # 2. Reject SVG with onload attribute
+                onload_svg = SimpleUploadedFile(
+                    'onload.svg',
+                    b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="10" height="10"/></svg>',
+                    content_type='image/svg+xml',
+                )
+                r2 = self.client.patch(detail_url, {'logo_file': onload_svg}, format='multipart')
+                self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # 3. Reject HTML disguised as .png (magic byte validation)
+                fake_png = SimpleUploadedFile(
+                    'evil.png',
+                    b'<html><body><script>alert(1)</script></body></html>',
+                    content_type='image/png',
+                )
+                r3 = self.client.patch(detail_url, {'logo_file': fake_png}, format='multipart')
+                self.assertEqual(r3.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # 4. Reject javascript: logo URL
+                r4 = self.client.patch(
+                    detail_url, {'logo': 'javascript:alert(1)'}, format='json'
+                )
+                self.assertEqual(r4.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # 5. Accept valid PNG magic header & randomize stored filename (UUID)
+                valid_png = SimpleUploadedFile(
+                    'client-secret-filename.png',
+                    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR',
+                    content_type='image/png',
+                )
+                r5 = self.client.patch(detail_url, {'logo_file': valid_png}, format='multipart')
+                self.assertEqual(r5.status_code, status.HTTP_200_OK)
+                self.assertIn('/media/organization_logos/', r5.data['logo_display_url'])
+                self.assertNotIn('client-secret-filename', r5.data['logo_display_url'])
+
+                # 6. Verify safe media headers (nosniff + SVG CSP sandbox)
+                safe_svg = SimpleUploadedFile(
+                    'clean.svg',
+                    b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>',
+                    content_type='image/svg+xml',
+                )
+                r6 = self.client.patch(detail_url, {'logo_file': safe_svg}, format='multipart')
+                self.assertEqual(r6.status_code, status.HTTP_200_OK)
+                self.org_a.refresh_from_db()
+                media_res = self.client.get(f'/media/{self.org_a.logo_file.name}')
+                self.assertEqual(media_res.status_code, status.HTTP_200_OK)
+                self.assertEqual(media_res['X-Content-Type-Options'], 'nosniff')
+                self.assertIn("default-src 'none'", media_res['Content-Security-Policy'])
+
+    def test_rate_limiting_enforced_on_login_and_preferences_mutations(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client.credentials()
+        login_url = reverse('auth-login')
+        hit_429 = False
+        for _ in range(18):
+            res = self.client.post(
+                login_url,
+                {'email': 'sec_a@wkbn.test', 'password': 'WrongPassword!'},
+                format='json',
+            )
+            if res.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                hit_429 = True
+                break
+        self.assertTrue(hit_429)
+
+        cache.clear()
+        pref_url = reverse(
+            'public-token-preferences',
+            kwargs={'tracking_token': self.token_obj.tracking_token},
+        )
+        pref_429 = False
+        for _ in range(34):
+            res = self.client.patch(
+                pref_url, {'queue_status_updates': True}, format='json'
+            )
+            if res.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                pref_429 = True
+                break
+        self.assertTrue(pref_429)
+        cache.clear()
+
+    def test_constant_query_counts_and_optional_pagination(self):
+        for i in range(4):
+            org = Organization.objects.create(owner=self.owner_a, name=f'Perf Org {i}')
+            c = ServiceCounter.objects.create(organization=org, name=f'Perf C {i}')
+            for j in range(3):
+                Queue.objects.create(
+                    organization=org, counter=c, name=f'Perf Q {i}-{j}', code_prefix=f'P{i}{j}'
+                )
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token_a}')
+        with CaptureQueriesContext(connection) as q_ctx:
+            q_res = self.client.get(reverse('queue-list-create'))
+        self.assertEqual(q_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(q_res.data), 13)
+        self.assertLessEqual(len(q_ctx), 5)
+
+        with CaptureQueriesContext(connection) as o_ctx:
+            o_res = self.client.get(reverse('organization-list-create'))
+        self.assertEqual(o_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(o_res.data), 5)
+        self.assertLessEqual(len(o_ctx), 5)
+
+        # Optional pagination via ?page=1&page_size=3
+        paged = self.client.get(f"{reverse('queue-list-create')}?page=1&page_size=3")
+        self.assertEqual(paged.status_code, status.HTTP_200_OK)
+        self.assertEqual(paged.data['count'], 13)
+        self.assertEqual(len(paged.data['results']), 3)
+
+    def test_exception_handler_masks_unhandled_500_in_production(self):
+        from core.exceptions import wkbn_exception_handler
+        from rest_framework.test import APIRequestFactory
+
+        rf = APIRequestFactory()
+        req = rf.get('/api/queues/')
+        with override_settings(DEBUG=False):
+            resp = wkbn_exception_handler(
+                RuntimeError('sensitive internal sql error'),
+                {'request': req, 'view': self},
+            )
+        self.assertEqual(resp.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertNotIn('sensitive internal sql error', str(resp.data))

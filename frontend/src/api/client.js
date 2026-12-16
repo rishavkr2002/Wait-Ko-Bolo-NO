@@ -23,6 +23,11 @@ export function setStoredToken(token) {
 }
 
 function extractErrorMessage(data, statusCode) {
+  if (statusCode >= 500) {
+    return typeof data?.detail === 'string'
+      ? data.detail
+      : `Service temporarily unavailable (${statusCode}). Please try again shortly.`
+  }
   if (!data) {
     return `Request failed with status ${statusCode}`
   }

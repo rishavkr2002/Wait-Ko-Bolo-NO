@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiClient } from '../api/client'
 import { BrandLogo } from './BrandLogo'
 
@@ -16,6 +16,17 @@ export function AuthModal({
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+
+  useEffect(() => {
+    if (!isOpen) return undefined
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !submitting) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, submitting, onClose])
 
   if (!isOpen) return null
 

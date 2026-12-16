@@ -7,6 +7,8 @@ from django.conf import settings
 from django.db import models
 from django.utils.text import slugify
 
+from .uploads import organization_logo_upload_path
+
 
 class UserProfile(models.Model):
     """Extended profile metadata for an authenticated WKBN user."""
@@ -42,7 +44,7 @@ class Organization(models.Model):
     address = models.TextField(blank=True)
     logo = models.URLField(max_length=500, blank=True)
     logo_file = models.FileField(
-        upload_to='organization_logos/',
+        upload_to=organization_logo_upload_path,
         blank=True,
         null=True,
     )
@@ -184,6 +186,12 @@ class Queue(models.Model):
 
     class Meta:
         ordering = ['created_at', 'id']
+        indexes = [
+            models.Index(
+                fields=['organization', 'is_active', 'status'],
+                name='idx_queue_org_active_stat',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         self.code_prefix = (self.code_prefix or 'Q').strip().upper()
@@ -256,6 +264,20 @@ class QueueToken(models.Model):
 
     class Meta:
         ordering = ['token_number', 'id']
+        indexes = [
+            models.Index(
+                fields=['queue', 'status', 'token_number'],
+                name='idx_tok_q_stat_num',
+            ),
+            models.Index(
+                fields=['queue', 'joined_at'],
+                name='idx_tok_q_joined',
+            ),
+            models.Index(
+                fields=['status', 'joined_at'],
+                name='idx_tok_stat_joined',
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=['queue', 'token_number'],
@@ -307,6 +329,16 @@ class TokenHistory(models.Model):
 
     class Meta:
         ordering = ['created_at', 'id']
+        indexes = [
+            models.Index(
+                fields=['token', 'created_at'],
+                name='idx_hist_tok_created',
+            ),
+            models.Index(
+                fields=['action', 'created_at'],
+                name='idx_hist_act_created',
+            ),
+        ]
 
     def __str__(self) -> str:
         return f'{self.token.token_code}: {self.action} ({self.from_status} -> {self.to_status})'
@@ -454,6 +486,16 @@ class NotificationEvent(models.Model):
 
     class Meta:
         ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['organization', 'delivery_status', 'created_at'],
+                name='idx_notif_org_stat_dt',
+            ),
+            models.Index(
+                fields=['delivery_status', 'next_retry_at'],
+                name='idx_notif_stat_retry',
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=['dedup_key'],
@@ -518,6 +560,12 @@ class InAppNotification(models.Model):
 
     class Meta:
         ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['recipient', 'organization', 'is_read', 'created_at'],
+                name='idx_inapp_rec_org_read',
+            ),
+        ]
 
     def __str__(self) -> str:
         return f'{self.recipient_id}: {self.title}'

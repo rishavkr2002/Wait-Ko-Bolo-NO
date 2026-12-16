@@ -575,6 +575,8 @@ export function QueueWorkspace({
             <button
               type="button"
               className="btn btn-outline-dark mobile-sidebar-btn"
+              aria-label="Open workspace navigation menu"
+              aria-expanded={sidebarOpen}
               onClick={() => setSidebarOpen(true)}
             >
               Menu

@@ -17,6 +17,7 @@ backend/.venv/
 *$py.class
 *.sqlite3
 backend/db.sqlite3
+backend/backups/
 backend/staticfiles/
 backend/media/
 

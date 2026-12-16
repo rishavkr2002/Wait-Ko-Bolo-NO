@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import Count, F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -23,6 +23,7 @@ from .models import (
     TokenHistory,
 )
 from .notifications import notification_service
+from .pagination import OptionalPageNumberPagination
 from .permissions import (
     CanOperateQueue,
     IsCounterOwnerOrMemberReadOnly,
@@ -33,6 +34,11 @@ from .permissions import (
     user_can_manage_queues,
     user_can_view_organization,
     user_owns_organization,
+)
+from .querysets import (
+    annotate_counter_queryset,
+    annotate_organization_queryset,
+    annotate_queue_queryset,
 )
 from .serializers import (
     JoinQueueSerializer,
@@ -47,7 +53,20 @@ from .serializers import (
     compute_queue_availability,
     resolve_org_logo_url,
 )
-from .throttles import PublicJoinRateThrottle, PublicTrackRateThrottle
+from .throttles import (
+    PublicJoinRateThrottle,
+    PublicTrackRateThrottle,
+    SensitiveWriteThrottle,
+)
+
+
+class SensitiveWriteThrottleMixin:
+    """Apply user-scoped rate limiting to state-changing management operations."""
+
+    def get_throttles(self):
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return [SensitiveWriteThrottle()]
+        return super().get_throttles()
 
 
 def _accessible_org_filter(user) -> Q:
@@ -201,14 +220,15 @@ class HealthCheckView(APIView):
         )
 
 
-class OrganizationListCreateView(generics.ListCreateAPIView):
+class OrganizationListCreateView(SensitiveWriteThrottleMixin, generics.ListCreateAPIView):
     """List accessible organizations or create a new owned organization."""
 
     serializer_class = OrganizationSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = OptionalPageNumberPagination
 
     def get_queryset(self):
-        return (
+        return annotate_organization_queryset(
             Organization.objects.filter(_accessible_org_filter(self.request.user))
             .distinct()
             .order_by('name', 'id')
@@ -218,31 +238,30 @@ class OrganizationListCreateView(generics.ListCreateAPIView):
         serializer.save(owner=self.request.user)
 
 
-class OrganizationDetailView(generics.RetrieveUpdateDestroyAPIView):
+class OrganizationDetailView(SensitiveWriteThrottleMixin, generics.RetrieveUpdateDestroyAPIView):
     """Retrieve, update, or delete an organization (owner to modify, staff read-only)."""
 
-    queryset = Organization.objects.all()
+    queryset = annotate_organization_queryset(Organization.objects.all())
     serializer_class = OrganizationSerializer
     permission_classes = [IsAuthenticated, IsOrganizationOwner]
 
 
-class ServiceCounterListCreateView(generics.ListCreateAPIView):
+class ServiceCounterListCreateView(SensitiveWriteThrottleMixin, generics.ListCreateAPIView):
     """List organization service counters or create a counter (owner only)."""
 
     serializer_class = ServiceCounterSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = OptionalPageNumberPagination
 
     def get_queryset(self):
-        queryset = (
-            ServiceCounter.objects.select_related('organization')
-            .filter(
+        queryset = annotate_counter_queryset(
+            ServiceCounter.objects.filter(
                 Q(organization__owner=self.request.user)
                 | Q(
                     organization__staff_members__user=self.request.user,
                     organization__staff_members__is_active=True,
                 )
-            )
-            .distinct()
+            ).distinct()
         )
         organization_id = self.request.query_params.get('organization')
         if organization_id:
@@ -265,10 +284,10 @@ class ServiceCounterListCreateView(generics.ListCreateAPIView):
         serializer.save()
 
 
-class ServiceCounterDetailView(generics.RetrieveUpdateDestroyAPIView):
+class ServiceCounterDetailView(SensitiveWriteThrottleMixin, generics.RetrieveUpdateDestroyAPIView):
     """Retrieve, edit, activate/deactivate, or safely delete a service counter."""
 
-    queryset = ServiceCounter.objects.select_related('organization').all()
+    queryset = annotate_counter_queryset(ServiceCounter.objects.all())
     serializer_class = ServiceCounterSerializer
     permission_classes = [IsAuthenticated, IsCounterOwnerOrMemberReadOnly]
 
@@ -292,11 +311,12 @@ class ServiceCounterDetailView(generics.RetrieveUpdateDestroyAPIView):
         return super().destroy(request, *args, **kwargs)
 
 
-class StaffMemberListCreateView(generics.ListCreateAPIView):
+class StaffMemberListCreateView(SensitiveWriteThrottleMixin, generics.ListCreateAPIView):
     """List or add staff members for organizations owned by the current user."""
 
     serializer_class = StaffMemberSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = OptionalPageNumberPagination
 
     def get_queryset(self):
         queryset = (
@@ -325,7 +345,7 @@ class StaffMemberListCreateView(generics.ListCreateAPIView):
         serializer.save()
 
 
-class StaffMemberDetailView(generics.RetrieveUpdateDestroyAPIView):
+class StaffMemberDetailView(SensitiveWriteThrottleMixin, generics.RetrieveUpdateDestroyAPIView):
     """Retrieve, update role/counters, or remove a staff member (owner only)."""
 
     queryset = (
@@ -337,23 +357,22 @@ class StaffMemberDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated, IsStaffOrganizationOwner]
 
 
-class QueueListCreateView(generics.ListCreateAPIView):
+class QueueListCreateView(SensitiveWriteThrottleMixin, generics.ListCreateAPIView):
     """List accessible queues or create a new queue (owner or manager)."""
 
     serializer_class = QueueSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = OptionalPageNumberPagination
 
     def get_queryset(self):
-        queryset = (
-            Queue.objects.select_related('organization', 'counter')
-            .filter(
+        queryset = annotate_queue_queryset(
+            Queue.objects.filter(
                 Q(organization__owner=self.request.user)
                 | Q(
                     organization__staff_members__user=self.request.user,
                     organization__staff_members__is_active=True,
                 )
-            )
-            .distinct()
+            ).distinct()
         )
         organization_id = self.request.query_params.get('organization')
         if organization_id:
@@ -405,10 +424,10 @@ class QueueListCreateView(generics.ListCreateAPIView):
             serializer.save(organization=organization)
 
 
-class QueueDetailView(generics.RetrieveUpdateDestroyAPIView):
+class QueueDetailView(SensitiveWriteThrottleMixin, generics.RetrieveUpdateDestroyAPIView):
     """Retrieve, configure, or delete an organization queue."""
 
-    queryset = Queue.objects.select_related('organization', 'counter').all()
+    queryset = annotate_queue_queryset(Queue.objects.all())
     serializer_class = QueueSerializer
     permission_classes = [IsAuthenticated, IsQueueOwner]
 
@@ -421,19 +440,19 @@ class QueueDetailView(generics.RetrieveUpdateDestroyAPIView):
             queue.tokens.filter(
                 status__in=[QueueToken.Status.SERVING, QueueToken.Status.WAITING]
             )
-            .select_related('served_by_counter')
+            .select_related('queue', 'queue__organization', 'served_by_counter')
             .prefetch_related('history__counter')
-            .order_by('token_number')
+            .order_by('token_number')[:250]
         )
         skipped_tokens = (
             queue.tokens.filter(status=QueueToken.Status.SKIPPED)
-            .select_related('served_by_counter')
+            .select_related('queue', 'queue__organization', 'served_by_counter')
             .prefetch_related('history__counter')
-            .order_by('-skipped_at', 'token_number')
+            .order_by('-skipped_at', 'token_number')[:50]
         )
         recent_completed = (
             queue.tokens.filter(status=QueueToken.Status.COMPLETED)
-            .select_related('served_by_counter')
+            .select_related('queue', 'queue__organization', 'served_by_counter')
             .prefetch_related('history__counter')
             .order_by('-completed_at', '-token_number')[:10]
         )
@@ -866,32 +885,45 @@ class CompleteTokenView(APIView):
 
 
 class TokenTrackingView(APIView):
-    """Live tracking lookup by tracking_token UUID, token ID, or token code."""
+    """Live tracking lookup scoped safely for operators or privacy-hardened public lookup."""
 
     permission_classes = [AllowAny]
     throttle_classes = [PublicTrackRateThrottle]
 
     def get(self, request, identifier: str):
         token = None
+        matched_by_tracking_uuid = False
         base_qs = QueueToken.objects.select_related(
             'queue', 'queue__organization', 'served_by_counter'
         ).prefetch_related('history__counter')
 
-        if identifier.isdigit():
-            token = base_qs.filter(pk=int(identifier)).first()
+        cleaned = identifier.strip()
+        if cleaned.isdigit():
+            # Prevent unauthenticated sequential database ID enumeration
+            if request.user and request.user.is_authenticated:
+                token = base_qs.filter(pk=int(cleaned)).first()
         else:
-            # Try UUID tracking_token first, then token_code
             try:
-                token = base_qs.filter(tracking_token=identifier.strip()).first()
+                token = base_qs.filter(tracking_token=cleaned).first()
+                if token is not None:
+                    matched_by_tracking_uuid = True
             except Exception:
                 token = None
 
-        if token is None:
-            queryset = base_qs.filter(token_code__iexact=identifier.strip())
-            queue_id = request.query_params.get('queue_id')
-            if queue_id and queue_id.isdigit():
-                queryset = queryset.filter(queue_id=int(queue_id))
-            token = queryset.order_by('-joined_at').first()
+            if token is None:
+                queryset = base_qs.filter(token_code__iexact=cleaned)
+                queue_id = request.query_params.get('queue_id')
+                if queue_id and queue_id.isdigit():
+                    queryset = queryset.filter(queue_id=int(queue_id))
+                elif request.user and request.user.is_authenticated:
+                    queryset = queryset.filter(
+                        Q(queue__organization__owner=request.user)
+                        | Q(
+                            queue__organization__staff_members__user=request.user,
+                            queue__organization__staff_members__is_active=True,
+                        )
+                    )
+                token = queryset.order_by('-joined_at').first()
 
         if token is None:
             return Response(
@@ -899,8 +931,22 @@ class TokenTrackingView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        is_authorized_member = bool(
+            request.user
+            and request.user.is_authenticated
+            and user_can_view_organization(request.user, token.queue.organization)
+        )
+        if request.user and request.user.is_authenticated and not is_authorized_member and not matched_by_tracking_uuid:
+            raise PermissionDenied(
+                'You do not have permission to view tokens for this organization.'
+            )
+
+        serializer_context = {
+            'request': request,
+            'hide_tracking_secret': not is_authorized_member and not matched_by_tracking_uuid,
+        }
         return Response(
-            QueueTokenSerializer(token, context={'request': request}).data
+            QueueTokenSerializer(token, context=serializer_context).data
         )
 
 
@@ -991,12 +1037,12 @@ class PublicDisplayBoardView(APIView):
         queues_list = list(queues_qs)
         queue_ids = [q.id for q in queues_list]
 
-        serving_tokens = (
+        serving_tokens = list(
             QueueToken.objects.select_related('queue', 'served_by_counter', 'queue__counter')
             .filter(queue_id__in=queue_ids, status=QueueToken.Status.SERVING)
             .order_by('-served_at', 'token_number')
         )
-        recently_called = (
+        recently_called = list(
             QueueToken.objects.select_related('queue', 'served_by_counter', 'queue__counter')
             .filter(
                 queue_id__in=queue_ids,
@@ -1009,6 +1055,18 @@ class PublicDisplayBoardView(APIView):
             )
             .order_by('-served_at', '-id')[:8]
         )
+
+        waiting_counts_rows = (
+            QueueToken.objects.filter(
+                queue_id__in=queue_ids, status=QueueToken.Status.WAITING
+            )
+            .values('queue_id')
+            .annotate(cnt=Count('id'))
+        )
+        waiting_by_queue = {row['queue_id']: row['cnt'] for row in waiting_counts_rows}
+        serving_by_queue = {}
+        for tok in serving_tokens:
+            serving_by_queue.setdefault(tok.queue_id, tok.token_code)
 
         # Strictly omit customer names, phones, and internal DB IDs on public display boards
         def _public_display_token(tok: QueueToken) -> dict:
@@ -1024,23 +1082,20 @@ class PublicDisplayBoardView(APIView):
                 else None,
             }
 
-        queues_summary = [
-            {
-                'public_slug': q.public_slug,
-                'name': q.name,
-                'status': q.status,
-                'availability_status': compute_queue_availability(q),
-                'counter_name': q.counter.name if q.counter else 'All Active Counters',
-                'waiting_count': q.tokens.filter(status=QueueToken.Status.WAITING).count(),
-                'currently_serving': (
-                    q.tokens.filter(status=QueueToken.Status.SERVING)
-                    .order_by('-served_at', '-token_number')
-                    .values_list('token_code', flat=True)
-                    .first()
-                ),
-            }
-            for q in queues_list
-        ]
+        queues_summary = []
+        for q in queues_list:
+            q.annotated_waiting_count = waiting_by_queue.get(q.id, 0)
+            queues_summary.append(
+                {
+                    'public_slug': q.public_slug,
+                    'name': q.name,
+                    'status': q.status,
+                    'availability_status': compute_queue_availability(q),
+                    'counter_name': q.counter.name if q.counter else 'All Active Counters',
+                    'waiting_count': q.annotated_waiting_count,
+                    'currently_serving': serving_by_queue.get(q.id),
+                }
+            )
 
         return Response(
             {

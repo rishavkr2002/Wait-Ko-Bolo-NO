@@ -31,6 +31,7 @@ from .notifications import (
     normalize_phone_e164,
     notification_service,
 )
+from .uploads import validate_uploaded_logo_file
 
 User = get_user_model()
 
@@ -59,7 +60,11 @@ def compute_queue_availability(queue: Queue) -> str:
     if queue.status == Queue.Status.PAUSED:
         return 'PAUSED'
     if queue.max_capacity is not None:
-        waiting_count = queue.tokens.filter(status=QueueToken.Status.WAITING).count()
+        waiting_count = (
+            queue.annotated_waiting_count
+            if hasattr(queue, 'annotated_waiting_count')
+            else queue.tokens.filter(status=QueueToken.Status.WAITING).count()
+        )
         if waiting_count >= queue.max_capacity:
             return 'FULL'
     return 'OPEN'
@@ -70,6 +75,8 @@ def get_effective_active_counters(queue: Queue) -> int:
     if queue.counter_id is not None:
         return 1
     if queue.organization_id is not None:
+        if hasattr(queue, 'annotated_org_active_counters_count'):
+            return max(1, int(queue.annotated_org_active_counters_count or 0))
         active_count = queue.organization.counters.filter(is_active=True).count()
         return max(1, active_count)
     return 1
@@ -223,19 +230,25 @@ class OrganizationSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_logo(self, value: str) -> str:
+        cleaned = (value or '').strip()
+        if cleaned and not cleaned.lower().startswith(('http://', 'https://')):
+            raise serializers.ValidationError(
+                'Logo URL must use http:// or https://.'
+            )
+        return cleaned
+
     def validate_logo_file(self, value):
-        if not value:
-            return value
-        _, ext = os.path.splitext(value.name.lower())
-        if ext not in ALLOWED_LOGO_EXTENSIONS:
-            raise serializers.ValidationError(
-                'Logo must be a PNG, JPG, JPEG, WEBP, GIF, or SVG image.'
-            )
-        if value.size > MAX_LOGO_BYTES:
-            raise serializers.ValidationError(
-                'Logo file size must not exceed 2 MB.'
-            )
-        return value
+        return validate_uploaded_logo_file(value)
+
+    def _find_prefetched_staff(self, obj: Organization, user):
+        cache = getattr(obj, '_prefetched_objects_cache', {})
+        if 'staff_members' in cache:
+            for member in cache['staff_members']:
+                if member.user_id == user.id and member.is_active:
+                    return member
+            return None
+        return obj.staff_members.filter(user=user, is_active=True).first()
 
     def get_access_role(self, obj: Organization) -> str:
         request = self.context.get('request')
@@ -244,7 +257,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
             return 'NONE'
         if obj.owner_id == user.id:
             return 'OWNER'
-        staff = obj.staff_members.filter(user=user, is_active=True).first()
+        staff = self._find_prefetched_staff(obj, user)
         return staff.role if staff else 'NONE'
 
     def get_assigned_counter_ids(self, obj: Organization) -> list[int]:
@@ -252,10 +265,10 @@ class OrganizationSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         if not user or not user.is_authenticated or obj.owner_id == user.id:
             return []
-        staff = obj.staff_members.filter(user=user, is_active=True).first()
+        staff = self._find_prefetched_staff(obj, user)
         if not staff:
             return []
-        return list(staff.counters.values_list('id', flat=True))
+        return [c.id for c in staff.counters.all()]
 
     def get_logo_display_url(self, obj: Organization) -> str:
         return resolve_org_logo_url(obj, request=self.context.get('request'))
@@ -267,15 +280,21 @@ class OrganizationSerializer(serializers.ModelSerializer):
         return build_public_app_url(self.get_public_display_path(obj))
 
     def get_queue_count(self, obj: Organization) -> int:
+        if hasattr(obj, 'annotated_queue_count'):
+            return int(obj.annotated_queue_count or 0)
         return obj.queues.count()
 
     def get_waiting_count(self, obj: Organization) -> int:
+        if hasattr(obj, 'annotated_waiting_count'):
+            return int(obj.annotated_waiting_count or 0)
         return QueueToken.objects.filter(
             queue__organization=obj,
             status=QueueToken.Status.WAITING,
         ).count()
 
     def get_counter_count(self, obj: Organization) -> int:
+        if hasattr(obj, 'annotated_counter_count'):
+            return int(obj.annotated_counter_count or 0)
         return obj.counters.count()
 
 
@@ -343,15 +362,21 @@ class ServiceCounterSerializer(serializers.ModelSerializer):
         return attrs
 
     def get_queue_count(self, obj: ServiceCounter) -> int:
+        if hasattr(obj, 'annotated_queue_count'):
+            return int(obj.annotated_queue_count or 0)
         return obj.queues.count()
 
     def get_active_tokens_count(self, obj: ServiceCounter) -> int:
+        if hasattr(obj, 'annotated_active_tokens_count'):
+            return int(obj.annotated_active_tokens_count or 0)
         return QueueToken.objects.filter(
             queue__counter=obj,
             status__in=[QueueToken.Status.WAITING, QueueToken.Status.SERVING],
         ).count()
 
     def get_assigned_staff_count(self, obj: ServiceCounter) -> int:
+        if hasattr(obj, 'annotated_assigned_staff_count'):
+            return int(obj.annotated_assigned_staff_count or 0)
         return obj.assigned_staff.filter(is_active=True).count()
 
 
@@ -600,6 +625,17 @@ class QueueTokenSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         if not user or not user.is_authenticated:
             data.pop('customer_phone', None)
+            data.pop('customer_email', None)
+        if self.context.get('hide_tracking_secret'):
+            for sensitive_key in (
+                'tracking_token',
+                'tracking_path',
+                'tracking_url',
+                'id',
+                'queue',
+                'served_by_counter',
+            ):
+                data.pop(sensitive_key, None)
         return data
 
     def get_organization_name(self, obj: QueueToken) -> str:
@@ -931,21 +967,31 @@ class QueueSerializer(serializers.ModelSerializer):
         return ''
 
     def get_waiting_count(self, obj: Queue) -> int:
+        if hasattr(obj, 'annotated_waiting_count'):
+            return int(obj.annotated_waiting_count or 0)
         return obj.tokens.filter(status=QueueToken.Status.WAITING).count()
 
     def get_serving_count(self, obj: Queue) -> int:
+        if hasattr(obj, 'annotated_serving_count'):
+            return int(obj.annotated_serving_count or 0)
         return obj.tokens.filter(status=QueueToken.Status.SERVING).count()
 
     def get_skipped_count(self, obj: Queue) -> int:
+        if hasattr(obj, 'annotated_skipped_count'):
+            return int(obj.annotated_skipped_count or 0)
         return obj.tokens.filter(status=QueueToken.Status.SKIPPED).count()
 
     def get_completed_count(self, obj: Queue) -> int:
+        if hasattr(obj, 'annotated_completed_count'):
+            return int(obj.annotated_completed_count or 0)
         return obj.tokens.filter(status=QueueToken.Status.COMPLETED).count()
 
     def get_active_counters_count(self, obj: Queue) -> int:
         return get_effective_active_counters(obj)
 
     def get_currently_serving(self, obj: Queue) -> str | None:
+        if hasattr(obj, 'annotated_currently_serving'):
+            return obj.annotated_currently_serving
         serving = (
             obj.tokens.filter(status=QueueToken.Status.SERVING)
             .order_by('-served_at', '-token_number')
@@ -959,7 +1005,7 @@ class QueueSerializer(serializers.ModelSerializer):
         total_ahead = waiting + has_serving
         if total_ahead == 0:
             return 0
-        active_counters = get_effective_active_counters(obj)
+        active_counters = self.get_active_counters_count(obj)
         return math.ceil((total_ahead * obj.avg_service_minutes) / active_counters)
 
     def get_is_estimate_approximate(self, obj: Queue) -> bool:
