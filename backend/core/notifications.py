@@ -161,7 +161,7 @@ class NullEmailProvider(BaseNotificationProvider):
             delivery_status=NotificationEvent.DeliveryStatus.NOT_CONFIGURED,
             provider_name=self.provider_name,
             detail_message=(
-                'Email provider is not configured (set WKBN_EMAIL_HOST on backend).'
+                'Email notifications are not enabled yet because an email service is not connected.'
             ),
         )
 
@@ -282,7 +282,7 @@ class NullSMSProvider(BaseNotificationProvider):
             channel=self.channel,
             delivery_status=NotificationEvent.DeliveryStatus.NOT_CONFIGURED,
             provider_name=self.provider_name,
-            detail_message='SMS provider is not configured on backend.',
+            detail_message='SMS notifications are not enabled yet because an SMS service is not connected.',
         )
 
 
@@ -640,15 +640,15 @@ class NotificationService:
         async_worker = bool(getattr(settings, 'WKBN_NOTIFICATION_ASYNC_WORKER', False))
 
         if email_enabled and sms_enabled:
-            msg = f'Email ({email_provider.provider_name}) and SMS ({sms_provider.provider_name}) delivery active.'
+            msg = 'Email and SMS customer notifications are active.'
         elif email_enabled:
-            msg = f'Email ({email_provider.provider_name}) active; SMS provider not configured.'
+            msg = 'Email customer notifications are active; SMS notifications are not connected yet.'
         elif sms_enabled:
-            msg = f'SMS ({sms_provider.provider_name}) active; Email provider not configured.'
+            msg = 'SMS customer notifications are active; Email notifications are not connected yet.'
         else:
             msg = (
-                'External SMS/Email delivery providers are not configured. '
-                'In-app alerts and delivery audit records remain active; configure SMTP or SMS credentials to deliver externally.'
+                'External Email and SMS notifications are not connected yet. '
+                'In-app alerts and delivery records remain active.'
             )
 
         return {
@@ -877,9 +877,9 @@ class NotificationService:
                 else NotificationEvent.DeliveryStatus.NOT_CONFIGURED
             )
             detail_msg = (
-                f'Queued {channel.lower()} notification for delivery via {provider.provider_name}.'
+                f'Queued {channel.lower()} notification for delivery.'
                 if configured
-                else f'{channel} provider is not configured on backend; event saved for later retry.'
+                else f'{channel} delivery is not connected yet; notification saved for later retry.'
             )
             event, was_created = self._create_event_idempotent(
                 organization=organization,
@@ -1268,7 +1268,7 @@ class NotificationService:
         if not provider.is_configured():
             return (
                 False,
-                f'{event.channel} provider is still not configured on backend.',
+                f'{event.channel} delivery is not connected yet.',
                 event,
             )
 

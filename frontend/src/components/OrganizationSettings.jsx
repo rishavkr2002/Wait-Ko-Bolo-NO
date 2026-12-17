@@ -133,21 +133,21 @@ export function OrganizationSettings({
 
       <section className="dark-card">
         <div className="dark-card-header">
-          <h3 className="dark-card-title">Organization Metadata</h3>
+          <h3 className="dark-card-title">Business Reference Details</h3>
         </div>
         <div className="org-contact-grid">
           <div className="org-contact-cell">
-            <span className="metric-k">Organization ID</span>
+            <span className="metric-k">Business ID</span>
             <strong className="metric-v">#{organization.id}</strong>
           </div>
           <div className="org-contact-cell">
-            <span className="metric-k">URL Slug</span>
+            <span className="metric-k">Public Page Handle</span>
             <strong className="org-contact-val">
               <code>{organization.slug}</code>
             </strong>
           </div>
           <div className="org-contact-cell">
-            <span className="metric-k">Owner ID</span>
+            <span className="metric-k">Account Owner ID</span>
             <strong className="metric-v">#{organization.owner_id}</strong>
           </div>
         </div>

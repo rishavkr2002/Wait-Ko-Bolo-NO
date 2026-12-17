@@ -1,39 +1,39 @@
 const FEATURES = [
   {
     code: '01',
-    title: 'Atomic Token Generation',
+    title: 'QR Check-In & Digital Tickets',
     description:
-      'Every join request is locked at the database transaction layer so token numbers stay strictly sequential with zero duplicates.',
+      'Let customers join queues by scanning a QR code without creating an account, receiving an instant digital ticket in fair sequential order.',
   },
   {
     code: '02',
-    title: 'Live Position & ETA Tracking',
+    title: 'Live Waiting Status & Estimates',
     description:
-      'Customers look up their token code anytime to see exact people ahead, currently serving token, and dynamic wait estimates.',
+      'Customers check their private tracking link anytime to see people ahead, the ticket currently being served, and approximate wait times.',
   },
   {
     code: '03',
-    title: 'One-Click Counter Control',
+    title: 'Multi-Counter Queue Control',
     description:
-      'Front-desk staff advance queues with a single Call Next action that completes the active token and promotes the next customer.',
+      'Manage multiple service counters from one place—call the next customer, or skip, recall, and complete tickets with a single click.',
   },
   {
     code: '04',
-    title: 'Multi-Queue Architecture',
+    title: 'Organized Service Queues',
     description:
-      'Create separate queues with custom prefixes and service-time benchmarks for consultations, billing, registration, or pickup.',
+      'Create separate queues with custom ticket prefixes, capacity limits, pause/resume controls, and service-time benchmarks for every desk.',
   },
   {
     code: '05',
-    title: 'Zero Hardware Required',
+    title: 'Live Reception Display Boards',
     description:
-      'Runs seamlessly in any modern desktop or mobile browser—no thermal ticket printers or proprietary lobby kiosks needed.',
+      'Show real-time now-serving updates on any lobby screen or browser without exposing customer phone numbers or private details.',
   },
   {
     code: '06',
-    title: 'Organization-Ready Foundation',
+    title: 'Staff Roles, Analytics & Alerts',
     description:
-      'Built on clean Django REST models ready for multi-tenant business accounts, analytics, and automated customer alerts.',
+      'Manage staff permissions, view business performance insights with CSV and PDF reports, and control customer notification preferences.',
   },
 ]
 
@@ -47,8 +47,8 @@ export function FeaturesSection() {
             Everything Needed to Eliminate Lobby Bottlenecks
           </h2>
           <p className="section-subtitle">
-            Engineered for speed, clarity, and reliability from the first
-            customer check-in to final service completion.
+            Built for speed, clarity, and a calmer waiting experience from the
+            first customer check-in to final service completion.
           </p>
         </div>
 

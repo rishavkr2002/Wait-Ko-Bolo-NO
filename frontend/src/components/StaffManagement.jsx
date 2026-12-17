@@ -221,7 +221,7 @@ export function StaffManagement({
               <input
                 id="staff-password"
                 type="password"
-                placeholder="Minimum 8 chars to create login"
+                placeholder="Minimum 8 characters to create a login"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={creating}
@@ -277,7 +277,7 @@ export function StaffManagement({
             Organization Staff ({staffMembers.length})
           </h2>
           <p className="dark-card-subtitle">
-            Strictly isolated to {organization.name}.
+            Only staff assigned to {organization.name} are shown here.
           </p>
         </div>
 

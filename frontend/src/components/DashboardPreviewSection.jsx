@@ -22,8 +22,8 @@ export function DashboardPreviewSection({
             Designed for Operational Clarity at a Glance
           </h2>
           <p className="section-subtitle">
-            Monitor active counters, waiting counts, and live token progression
-            inside a protected, organization-scoped dark SaaS workspace.
+            Monitor active counters, waiting counts, and live ticket progression
+            inside one secure, organized business workspace.
           </p>
         </div>
 
@@ -34,7 +34,7 @@ export function DashboardPreviewSection({
               <span />
               <span />
             </div>
-            <span className="window-url">wkbn.app / workspace / queues</span>
+            <span className="window-url">WKBN Business Workspace</span>
             <button
               type="button"
               className="btn btn-gradient btn-sm"
@@ -79,7 +79,7 @@ export function DashboardPreviewSection({
               <div className="preview-sidebar-foot">
                 <span className={`api-pill ${health ? 'online' : 'offline'}`}>
                   <span className="api-dot" />
-                  {health ? 'Django API Live' : 'API Offline'}
+                  {health ? 'System Online' : 'System Offline'}
                 </span>
               </div>
             </aside>
@@ -97,9 +97,9 @@ export function DashboardPreviewSection({
                   <strong className="kpi-value">{totalWaiting}</strong>
                 </div>
                 <div className="preview-kpi-card">
-                  <span className="kpi-label">Backend Engine</span>
+                  <span className="kpi-label">Data Storage</span>
                   <strong className="kpi-value">
-                    {health ? 'SQLite OK' : 'Offline'}
+                    {health ? 'Ready' : 'Offline'}
                   </strong>
                 </div>
               </div>

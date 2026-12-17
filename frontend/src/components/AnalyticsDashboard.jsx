@@ -169,7 +169,7 @@ export function AnalyticsDashboard({ organization, onUnauthorized }) {
             <p className="dark-card-subtitle">
               {overview?.date_range
                 ? `Reporting Period: ${overview.date_range.start_date} to ${overview.date_range.end_date} (${overview.date_range.timezone})`
-                : 'Database-aggregated queue, counter, and staff metrics.'}
+                : 'Business performance summary across queues, counters, and staff.'}
             </p>
           </div>
           <button
@@ -335,7 +335,7 @@ export function AnalyticsDashboard({ organization, onUnauthorized }) {
                 {overview?.date_range?.end_date})
               </h3>
               <p className="dark-card-subtitle">
-                Calculated from actual recorded token timestamps in SQLite.
+                Calculated from recorded customer check-in and service timestamps.
               </p>
             </div>
 
@@ -433,7 +433,7 @@ export function AnalyticsDashboard({ organization, onUnauthorized }) {
                 Peak-Hour &amp; Busiest-Day Analysis
               </h3>
               <p className="dark-card-subtitle">
-                Derived strictly from recorded token arrival timestamps.
+                Based on recorded customer check-in times.
               </p>
             </div>
 

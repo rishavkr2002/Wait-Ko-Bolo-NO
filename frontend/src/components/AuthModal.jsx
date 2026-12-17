@@ -66,7 +66,7 @@ export function AuthModal({
           })
       onAuthSuccess(payload)
     } catch (err) {
-      setErrorMessage(err.message || 'Authentication failed. Please try again.')
+      setErrorMessage(err.message || 'Unable to sign in. Please check your details and try again.')
     } finally {
       setSubmitting(false)
     }
@@ -86,7 +86,7 @@ export function AuthModal({
           <button
             type="button"
             className="modal-close-btn"
-            aria-label="Close authentication modal"
+            aria-label="Close sign-in window"
             onClick={onClose}
           >
             &times;

@@ -552,11 +552,13 @@ export function QueueWorkspace({
           <div className={`api-pill ${health ? 'online' : 'offline'}`}>
             <span className="api-dot" />
             {health
-              ? `Django OK (${health.database === 'ok' ? 'SQLite' : 'DB Issue'})`
-              : 'API Offline'}
+              ? health.database === 'ok'
+                ? 'System Online'
+                : 'Storage Issue'
+              : 'System Offline'}
           </div>
           <p className="sidebar-foot-note">
-            WKBN v{health ? health.version : '0.3.0'} &middot; Multi-Counter
+            Wait Ko Bolo NO &middot; Multi-Counter Desk
           </p>
         </div>
       </aside>

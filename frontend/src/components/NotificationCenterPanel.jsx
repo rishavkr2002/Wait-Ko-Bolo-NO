@@ -190,7 +190,7 @@ export function NotificationCenterPanel({
           <div>
             <h2 className="dark-card-title">Notifications &amp; Communication</h2>
             <p className="dark-card-subtitle">
-              In-app inbox, provider configuration status, delivery monitoring, and organization channel rules.
+              In-app inbox, alert channel status, delivery tracking, and notification preferences.
             </p>
           </div>
           <div className="org-action-cluster">
@@ -239,17 +239,17 @@ export function NotificationCenterPanel({
             </strong>
           </div>
           <div className="notif-cap-pill">
-            <span>Worker:</span>{' '}
+            <span>Delivery Mode:</span>{' '}
             <strong>
               {capabilities.worker_mode === 'async_worker'
-                ? 'Background Worker'
-                : 'On-Commit Inline'}
+                ? 'Scheduled Queue'
+                : 'Immediate'}
             </strong>
           </div>
         </div>
         <p className="approx-note" style={{ marginTop: 8 }}>
           {capabilities.status_message ||
-            'Configure SMTP or SMS credentials in backend environment variables to enable external delivery.'}
+            'In-app alerts and delivery records are active. Connect email or SMS settings to enable external customer notifications.'}
         </p>
 
         {panelError && (
@@ -294,7 +294,7 @@ export function NotificationCenterPanel({
               <div>
                 <h3 className="dark-card-title">Delivery Log &amp; Retries</h3>
                 <p className="dark-card-subtitle">
-                  Audit trail without exposing customer phone numbers or email credentials.
+                  Delivery history with customer phone numbers and email addresses kept private.
                 </p>
               </div>
               <div className="notif-filters-row">
@@ -511,8 +511,8 @@ export function NotificationCenterPanel({
                     <strong>Email Notifications</strong>
                     <span>
                       {capabilities.email_enabled
-                        ? `Provider: ${capabilities.email_provider}`
-                        : 'SMTP not configured on backend'}
+                        ? 'Email service ready'
+                        : 'Email service not connected yet'}
                     </span>
                   </div>
                 </label>
@@ -533,8 +533,8 @@ export function NotificationCenterPanel({
                     <strong>SMS Notifications</strong>
                     <span>
                       {capabilities.sms_enabled
-                        ? `Provider: ${capabilities.sms_provider}`
-                        : 'SMS gateway not configured on backend'}
+                        ? 'SMS service ready'
+                        : 'SMS service not connected yet'}
                     </span>
                   </div>
                 </label>

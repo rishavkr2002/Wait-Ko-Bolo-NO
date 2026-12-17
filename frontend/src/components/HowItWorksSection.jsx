@@ -7,21 +7,21 @@ const STEPS = [
   },
   {
     step: 'Step 02',
-    title: 'Join & Receive Instant Token',
+    title: 'Scan QR & Receive Digital Ticket',
     description:
-      'Customers enter their name to join remotely and receive a unique digital token code immediately.',
+      'Customers scan a QR code or open your queue link, enter their name, and get a digital ticket immediately without creating an account.',
   },
   {
     step: 'Step 03',
     title: 'Track Live Progress Anywhere',
     description:
-      'Visitors monitor how many tokens remain ahead of them and their estimated wait time in real time.',
+      'Visitors monitor how many people remain ahead of them and their approximate wait time with real-time platform updates.',
   },
   {
     step: 'Step 04',
     title: 'Call Next & Serve Faster',
     description:
-      'Staff call the next waiting token cleanly, updating live queue boards across every connected client.',
+      'Staff call, skip, recall, or complete tickets cleanly while customer tracking pages and lobby display boards update automatically.',
   },
 ]
 

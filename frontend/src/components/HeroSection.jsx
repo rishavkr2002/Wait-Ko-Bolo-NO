@@ -31,9 +31,9 @@ export function HeroSection({
 
           <p className="hero-description">
             Wait Ko Bolo NO (WKBN) gives clinics, banks, campuses, and service
-            centers an intelligent virtual queue engine. Customers claim
-            instant digital tokens and track live progress from anywhere while
-            teams manage counters effortlessly.
+            centers a modern virtual queue platform. Customers scan a QR code to
+            get an instant digital ticket and track their turn live, while your
+            team manages counters and queues from one place.
           </p>
 
           <div className="hero-cta-group">
@@ -70,11 +70,9 @@ export function HeroSection({
             <div className="hero-metric-divider" />
             <div className="hero-metric">
               <span className="hero-metric-value">
-                {health ? `v${health.version}` : 'Offline'}
+                {health ? 'Online' : 'Offline'}
               </span>
-              <span className="hero-metric-label">
-                {health ? 'Django + SQLite' : 'API Status'}
-              </span>
+              <span className="hero-metric-label">Platform Status</span>
             </div>
           </div>
         </div>
@@ -82,34 +80,34 @@ export function HeroSection({
         <div className="hero-visual">
           <div className="token-spotlight-card">
             <div className="spotlight-header">
-              <span className="spotlight-tag">Live Queue Engine</span>
+              <span className="spotlight-tag">Live Queue Desk</span>
               <span className={`api-pill ${health ? 'online' : 'offline'}`}>
                 <span className="api-dot" />
-                {health ? 'Connected' : 'Standby'}
+                {health ? 'Real-Time Ready' : 'Standby'}
               </span>
             </div>
 
             <div className="spotlight-token-row">
               <div>
-                <div className="spotlight-label">Sample Token Format</div>
+                <div className="spotlight-label">Digital Queue Ticket</div>
                 <div className="spotlight-code">WKBN-001</div>
               </div>
-              <span className="status-chip serving">Atomic Issuance</span>
+              <span className="status-chip serving">Instant Ticket</span>
             </div>
 
             <div className="spotlight-stats">
               <div className="spotlight-stat-box">
-                <span className="spotlight-label">Service Flow</span>
-                <strong className="spotlight-value">Sequential FIFO</strong>
+                <span className="spotlight-label">Queue Order</span>
+                <strong className="spotlight-value">First-Come, Fair</strong>
               </div>
               <div className="spotlight-stat-box">
-                <span className="spotlight-label">Access Control</span>
-                <strong className="spotlight-value">Owner Protected</strong>
+                <span className="spotlight-label">Account Security</span>
+                <strong className="spotlight-value">Role-Based Access</strong>
               </div>
             </div>
 
             <div className="spotlight-footer">
-              <span>Built on Django REST + React Vite</span>
+              <span>QR Check-In &amp; Live Tracking</span>
               <button
                 type="button"
                 className="link-button"

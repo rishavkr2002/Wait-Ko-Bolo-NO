@@ -91,15 +91,17 @@ export function Footer({
         </div>
 
         <div className="footer-col">
-          <h4>System Status</h4>
+          <h4>Platform Status</h4>
           <span className={`api-pill ${health ? 'online' : 'offline'}`}>
             <span className="api-dot" />
             {health
-              ? `API Online (${health.database === 'ok' ? 'SQLite OK' : 'DB Issue'})`
-              : 'API Offline'}
+              ? health.database === 'ok'
+                ? 'All Systems Ready'
+                : 'Storage Issue'
+              : 'System Offline'}
           </span>
           <p className="footer-tech">
-            Django REST Framework &middot; React + Vite
+            Reliable Queue &amp; Customer Experience Platform
           </p>
         </div>
       </div>

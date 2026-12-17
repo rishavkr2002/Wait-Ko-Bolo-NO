@@ -29,7 +29,7 @@ function extractErrorMessage(data, statusCode) {
       : `Service temporarily unavailable (${statusCode}). Please try again shortly.`
   }
   if (!data) {
-    return `Request failed with status ${statusCode}`
+    return 'Unable to complete your request right now. Please try again.'
   }
   if (typeof data.detail === 'string') {
     return data.detail
@@ -48,7 +48,7 @@ function extractErrorMessage(data, statusCode) {
       return parts.join(' | ')
     }
   }
-  return `Request failed with status ${statusCode}`
+  return 'Unable to complete your request right now. Please try again.'
 }
 
 async function request(path, options = {}) {

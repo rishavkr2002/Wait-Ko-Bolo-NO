@@ -45,7 +45,7 @@ export function QrCodeCard({ queue }) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      setShareNote('Copy the URL shown above manually.')
+      setShareNote('Copy the link shown above manually.')
     }
   }
 
@@ -124,7 +124,7 @@ export function QrCodeCard({ queue }) {
               download={`wkbn-${queue.public_slug}-qr.png`}
               className="btn btn-outline-dark btn-sm"
             >
-              Download PNG
+              Download QR Code (PNG)
             </a>
           )}
         </div>

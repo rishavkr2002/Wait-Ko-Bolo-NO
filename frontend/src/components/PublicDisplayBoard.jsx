@@ -110,7 +110,7 @@ export function PublicDisplayBoard({ orgSlug }) {
                   <h2>Now Serving</h2>
                   <span className="api-pill online">
                     <span className="api-dot" />
-                    Auto-Updating (5s)
+                    Live Updates
                   </span>
                 </div>
 

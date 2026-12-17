@@ -307,10 +307,10 @@ export function OrganizationDashboard({
 
       <section className="dark-card">
         <div className="dark-card-header">
-          <h3 className="dark-card-title">Customer Notification Architecture</h3>
+          <h3 className="dark-card-title">Customer Notifications &amp; Activity</h3>
           <p className="dark-card-subtitle">
             {notifications?.capabilities?.status_message ||
-              'Notification delivery is not enabled (no SMS or Email provider configured).'}
+              'In-app alerts are active. Connect email or SMS settings to send external customer updates.'}
           </p>
         </div>
 

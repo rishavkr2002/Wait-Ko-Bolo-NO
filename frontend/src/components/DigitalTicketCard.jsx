@@ -119,7 +119,7 @@ export function DigitalTicketCard({ ticket, showOpenTrackerButton = true }) {
 
       <div className="qr-url-box" style={{ marginTop: 12 }}>
         <span className="metric-k" style={{ marginBottom: 4 }}>
-          Unique Ticket Tracking URL
+          Personal Ticket Tracking Link
         </span>
         <code>{trackingUrl}</code>
       </div>

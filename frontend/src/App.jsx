@@ -387,7 +387,7 @@ function App() {
     clearAuthSession()
     openAuth(
       'login',
-      'Your session expired or was revoked. Please sign in again.'
+      'Your session has expired. Please sign in again.'
     )
   }
 

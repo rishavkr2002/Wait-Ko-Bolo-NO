@@ -115,8 +115,8 @@ export function BusinessOnboarding({
           Set Up Your Organization in <span className="gradient-text">WKBN</span>
         </h2>
         <p className="onboarding-copy">
-          Create a dedicated organization workspace with isolated virtual
-          queues, custom service defaults, and customer-ready business details.
+          Create a dedicated business workspace with separate virtual queues,
+          custom service defaults, and customer-ready business details.
         </p>
 
         <div className="onboarding-preview-box">
@@ -136,14 +136,14 @@ export function BusinessOnboarding({
           </div>
           <p className="onboarding-preview-desc">
             {description.trim() ||
-              'Your business description and contact metadata appear in your organization dashboard.'}
+              'Your business description and contact details appear in your organization dashboard.'}
           </p>
         </div>
 
         <ul className="onboarding-checklist">
-          <li>Strict per-organization queue &amp; token isolation</li>
+          <li>Separate, private queues and tickets for each business</li>
           <li>Configurable default service duration &amp; walk-in controls</li>
-          <li>Instant organization switcher for multi-branch owners</li>
+          <li>Easy organization switcher for multi-branch owners</li>
         </ul>
 
         {hasExistingOrganizations && (
@@ -163,7 +163,7 @@ export function BusinessOnboarding({
           <div>
             <h2 className="dark-card-title">Business Registration Form</h2>
             <p className="dark-card-subtitle">
-              All fields save directly to your WKBN Django backend.
+              All business details are saved securely so you can start managing queues right away.
             </p>
           </div>
         </div>

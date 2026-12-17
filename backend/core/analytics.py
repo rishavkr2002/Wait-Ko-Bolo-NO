@@ -607,9 +607,9 @@ def get_staff_performance(org: Organization, date_range: dict) -> dict:
             'owner_handled_tokens': owner_handled,
             'unattributed_tokens_count': unattributed_legacy,
             'note': (
-                'Staff metrics are strictly attributed using TokenHistory actor records. '
-                'Owner-operated tokens and legacy pre-audit tokens without actor history '
-                'are not attributed to staff members.'
+                'Staff metrics reflect tickets handled directly by each staff member. '
+                'Tickets handled by the account owner or earlier unrecorded sessions '
+                'are tracked separately.'
             ),
         },
     }

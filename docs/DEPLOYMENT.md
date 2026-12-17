@@ -5,17 +5,14 @@
 
 ---
 
-## 1. Project Architecture
+## 1. System Overview
 
-Wait Ko Bolo NO (WKBN) is a multi-tenant Virtual Queue Management System split cleanly into two deployable units:
+> **Current Local Mode Notice:** WKBN currently runs locally on your machine using a local SQLite database (`backend/db.sqlite3`). It is not currently hosted online, and no online SQL database is active.
 
-- **Backend (`backend/`)**: Python / Django 6 + Django REST Framework API providing:
-  - Token & session authentication (`core/auth_views.py`)
-  - Multi-organization isolation, service counters & staff role RBAC (`core/permissions.py`)
-  - Concurrency-safe token issuing and status state machine (`core/views.py`)
-  - ORM-aggregated analytics + CSV/PDF export engine (`core/analytics.py`, `core/pdf_export.py`)
-  - Commit-safe notification orchestration, SMTP/SMS adapters, and atomic worker loop (`core/notifications.py`, `core/management/commands/process_notifications.py`)
-- **Frontend (`frontend/`)**: React 19 + Vite SPA delivering the public SaaS landing page, protected business workspace, live guest join `/q/<slug>`, UUID token tracker `/track/<uuid>`, and reception TV display board `/display/<org_slug>`.
+Wait Ko Bolo NO (WKBN) is organized into two local components:
+
+- **Platform Server (`backend/`)**: Handles secure account access, business isolation, counters, staff roles, concurrency-safe ticket issuance, analytics, CSV/PDF reports, and notification orchestration.
+- **Web Interface (`frontend/`)**: Delivers the landing page, protected business workspace, customer queue join pages (`/q/<slug>`), live ticket tracking (`/track/<uuid>`), and reception display boards (`/display/<org_slug>`).
 
 ---
 

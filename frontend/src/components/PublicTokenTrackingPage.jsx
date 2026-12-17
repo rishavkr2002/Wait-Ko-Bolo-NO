@@ -142,7 +142,7 @@ export function PublicTokenTrackingPage({ trackingToken }) {
           <div className="public-header-actions">
             <span className="api-pill online">
               <span className="api-dot" />
-              Auto-Updating (5s)
+              Live Updates
             </span>
             <button
               type="button"
@@ -251,7 +251,7 @@ export function PublicTokenTrackingPage({ trackingToken }) {
                       Your Notification Preferences
                     </h3>
                     <p className="dark-card-subtitle">
-                      Control Email/SMS opt-in consent and which queue alerts you want to receive.
+                      Choose whether you&apos;d like Email or SMS alerts for your ticket updates.
                     </p>
                   </div>
 
@@ -315,7 +315,7 @@ export function PublicTokenTrackingPage({ trackingToken }) {
                   {(activePrefs.sms_opt_in && !activePrefs.has_phone) && (
                     <div className="dark-field">
                       <label htmlFor="track-pref-phone">
-                        Phone Number (E.164, e.g. +919876543210) *
+                        Phone Number (with country code, e.g. +919876543210) *
                       </label>
                       <input
                         id="track-pref-phone"

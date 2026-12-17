@@ -79,10 +79,10 @@ export function Navbar({
         <div className="navbar-actions">
           <span
             className={`api-pill ${health ? 'online' : 'offline'}`}
-            title="Live Django REST API status"
+            title="Live platform status"
           >
             <span className="api-dot" />
-            {health ? 'API Connected' : 'API Offline'}
+            {health ? 'System Online' : 'System Offline'}
           </span>
 
           {user ? (

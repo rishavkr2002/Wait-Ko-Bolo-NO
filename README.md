@@ -2,192 +2,168 @@
 
 **Wait Less. Live More.**
 
-Wait Ko Bolo NO (**WKBN**) is a full-stack Virtual Queue Management System built for modern service organizations. Customers join virtual queues without creating an account, receive a QR-ready digital ticket, and track their live position in real time, while businesses run multi-counter operations, staff assignments, analytics exports, and notifications from one unified workspace.
+Wait Ko Bolo NO (**WKBN**) is a Virtual Queue Management System built for clinics, banks, campuses, government offices, and service centers. It helps businesses replace crowded physical waiting lines with organized digital queues—so customers spend less time waiting in lobbies while staff manage counters smoothly from one place.
+
+> **Current Setup Note:** WKBN currently runs locally on your machine using secure and organized local data storage. It is not currently hosted online or connected to an online SQL database.
 
 ---
 
-## 2. Technology Stack
+## Why Wait Ko Bolo NO?
 
-- **Backend:** Python 3.12+, Django 6.1, Django REST Framework 3.18, `django-cors-headers`, SQLite (local development database)
-- **Frontend:** React 19, Vite 8, JavaScript, CSS, `qrcode`
-- **Documentation & Tooling:** `oxlint` (frontend linting), Django `APITestCase` / `TransactionTestCase` suite (48 automated tests), SQLite hot-backup scripts
+WKBN combines reliable platform infrastructure with a clean, browser-based workspace so both customers and staff get real-time platform updates without extra lobby hardware:
 
----
-
-## 3. Core Features
-
-- **Authentication & Multi-Tenant RBAC:** Registration, login, token revocation on logout, and strict organization isolation with Owner, Queue Manager, and Counter Staff permissions.
-- **Business Onboarding & Profiles:** Organization creation, switcher, settings, and hardened logo uploads (extension, size, magic-byte, and XML SVG validation).
-- **Advanced Queue & Counter Operations:** Multi-counter support, custom token prefixes, max capacity limits, queue pause/resume, atomic call-next concurrency locking, skip, recall, complete, and live approximate wait estimates.
-- **Public Customer Experience:** Unauthenticated `/q/<slug>` join pages, UUID-based `/track/<uuid>` live auto-polling tickets, downloadable QR codes, and reception display boards (`/display/<org_slug>`) free of customer PII.
-- **Analytics & Reporting:** Period-filtered business KPIs, daily/weekly/monthly traffic trends, peak-hour & weekday heatmaps, counter/staff/queue breakdowns, and real CSV & PDF exports.
-- **Notifications & Preferences:** Workspace notification bell, unread counts, in-app inbox, delivery monitoring & bounded retry worker, explicit customer email/SMS consent preferences, and honest `NOT_CONFIGURED` reporting when external SMTP/SMS credentials are absent.
+- **Manage customer queues from one place:** Create, pause, resume, and organize separate queues with custom ticket prefixes, capacity limits, and service-time benchmarks.
+- **QR code check-in & digital queue tickets:** Let customers join queues by scanning a QR code or opening a queue link—no account or app download required.
+- **Live waiting status & display boards:** Customers track people ahead and approximate wait times from their phone, while reception screens display now-serving updates live.
+- **Reliable platform infrastructure & seamless updates:** All business, counter, queue, and ticket operations stay synchronized automatically across staff desks, tracking pages, and display boards.
+- **Secure account access & customer privacy:** Protect business operations with role-based staff permissions and keep customer contact details private on public tracking pages and lobby screens.
 
 ---
 
-## 4. Folder Structure
+## Platform Capabilities
+
+### For Customers
+- **Join via QR Code or Link:** Scan a counter or queue QR code to enter a queue in seconds without signing up.
+- **Digital Queue Tickets:** Receive a sequential ticket number (for example, `WKBN-001`) with a personal tracking link that can be copied or shared.
+- **Track Waiting Status Live:** See how many people are ahead, which ticket is currently being served, approximate wait time, and live status alerts when called or skipped.
+- **Notification Preferences:** Choose whether to receive Email or SMS updates for approaching turns, called tickets, and queue status changes.
+
+### For Businesses & Staff
+- **Business Onboarding & Settings:** Create and switch between organizations, manage business profiles and logos, control walk-in availability, and set default service durations.
+- **Multiple Service Counters:** Set up physical or virtual counters, link queues to counters, and balance customer flow across active desks.
+- **Ticket Operations:** Call the next waiting customer in one click, or skip, recall, and complete customer tickets cleanly.
+- **Staff Access & Permissions:** Add team members with **Owner**, **Queue Manager**, or **Counter Staff** permissions and assign staff to specific counters.
+- **Business Performance Insights:** Review live queue snapshots, completion rates, average wait and service durations, busiest hours and weekdays, and counter or staff breakdowns.
+- **Downloadable Reports:** Export token history, queue performance, counter performance, staff performance, and period summaries as **CSV** or **PDF** files.
+- **Customer Notification Management:** Monitor in-app alerts, review notification delivery history, retry eligible messages, and configure organization alert rules. *(External Email and SMS sending only activates when your own email/SMS service credentials are configured; otherwise in-app alerts and delivery records stay active.)*
+
+---
+
+## Folder Structure
 
 ```text
 Wait Ko Bolo NO/
-├── backend/                     # Django + DRF backend API
-│   ├── config/                  # Settings, URL routing, WSGI entry point
-│   ├── core/                    # Models, serializers, views, analytics, notifications, tests
-│   │   ├── management/commands/ # `process_notifications` worker command
-│   │   └── migrations/          # Non-destructive Django schema migrations (0001-0008)
-│   ├── scripts/                 # SQLite hot-backup & safe restore scripts
-│   ├── .env.example             # Backend environment template (placeholders only)
-│   ├── db.sqlite3               # Local SQLite database (gitignored)
-│   ├── manage.py
-│   └── requirements.txt
-├── frontend/                    # React 19 + Vite SPA frontend
+├── backend/                     # Platform server, business rules, and local data storage
+│   ├── config/                  # Local configuration and routing
+│   ├── core/                    # Queue operations, accounts, analytics, notifications, and tests
+│   ├── scripts/                 # Local data backup and restore helpers
+│   ├── .env.example             # Sample local configuration file
+│   ├── db.sqlite3               # Local database file (created on setup, not committed)
+│   └── manage.py
+├── frontend/                    # Web interface (landing page, workspace, public pages)
 │   ├── src/
-│   │   ├── api/                 # Backend API client (`client.js`)
-│   │   ├── components/          # Workspace, analytics, notifications, public pages
-│   │   ├── utils/               # SPA route parsing & public URL helpers
-│   │   ├── App.jsx
-│   │   └── App.css
-│   ├── .env.example             # Frontend environment template
-│   ├── package.json
-│   └── vite.config.js
-├── docs/                        # Security audit & reference documentation
-├── start-local.sh               # One-command macOS launcher for backend + frontend
+│   │   ├── api/                 # Communication layer between web interface and platform server
+│   │   ├── components/          # Landing page, business workspace, analytics, and customer screens
+│   │   └── utils/               # Page navigation and QR link helpers
+│   └── .env.example             # Sample web interface configuration file
+├── docs/                        # Reference guides
+├── start-local.sh               # One-command macOS launcher for local use
 └── README.md
 ```
 
 ---
 
-## 5. Prerequisites
+## Local Requirements
 
 - **macOS** (Apple Silicon or Intel)
-- **Python 3.12+** (tested on Python 3.14)
+- **Python 3.12+**
 - **Node.js 20+** and **npm 10+**
-- **Git**
 
 ---
 
-## 6. Mac Setup Instructions (First Time)
+## First-Time Local Setup (Mac)
 
-Clone the repository and navigate to the project directory:
+1. **Open the project folder:**
 
-```bash
-cd "/Users/rishavkuma/Documents/STUDENTMANAGEMENT/Wait Ko Bolo NO"
-```
+   ```bash
+   cd "/Users/rishavkuma/Documents/STUDENTMANAGEMENT/Wait Ko Bolo NO"
+   ```
 
-Create local environment files from the templates if they do not already exist (never overwrite an existing `.env` or `db.sqlite3`):
+2. **Create local configuration files** (keeps any existing `.env` or local data intact):
 
-```bash
-cp -n backend/.env.example backend/.env
-cp -n frontend/.env.example frontend/.env
-```
+   ```bash
+   cp -n backend/.env.example backend/.env
+   cp -n frontend/.env.example frontend/.env
+   ```
 
-Ensure `frontend/.env` points to the local backend:
+   Confirm `frontend/.env` points to your local platform server:
 
-```env
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
+   ```env
+   VITE_API_BASE_URL=http://127.0.0.1:8000
+   ```
 
----
+3. **Set up the platform server and local storage:**
 
-## 7. Backend Setup
+   ```bash
+   cd backend
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   python manage.py migrate
+   ```
 
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python manage.py migrate
-```
+4. **Set up the web interface:**
 
----
-
-## 8. Frontend Setup
-
-```bash
-cd frontend
-npm install
-```
+   ```bash
+   cd ../frontend
+   npm install
+   ```
 
 ---
 
-## 9. Environment Configuration
+## Running WKBN Locally
 
-- **`backend/.env`**: Copy from `backend/.env.example`. Uses `DJANGO_DEBUG=True`, SQLite (`DB_ENGINE=sqlite3`), local media storage (`WKBN_MEDIA_STORAGE=local`), and `CORS_ALLOWED_ORIGINS` allowing Vite on `127.0.0.1:5173` / `localhost:5173` (and `5174` fallback). Never commit `.env` files or secrets.
-- **`frontend/.env`**: Set `VITE_API_BASE_URL=http://127.0.0.1:8000` (or leave empty to rely on Vite's `/api` proxy). Never place private keys in `VITE_*` variables.
+### Option A — One-Command Launcher (Recommended)
 
----
-
-## 10. Database Migrations
-
-Check migration status and apply pending migrations cleanly without deleting local data:
-
-```bash
-cd backend
-.venv/bin/python manage.py showmigrations core
-.venv/bin/python manage.py migrate
-```
-
-For safe local backups of SQLite and uploaded logos:
-
-```bash
-./backend/scripts/backup_sqlite.sh ./backend/backups
-```
-
----
-
-## 11. How to Start Both Servers
-
-### Option A — Single Command Launcher (Recommended)
-
-From the project root:
+From the `Wait Ko Bolo NO/` root folder:
 
 ```bash
 ./start-local.sh
 ```
 
-This verifies the backend virtual environment and `frontend/node_modules`, starts Django (`127.0.0.1:8000`) and Vite (`127.0.0.1:5173`), prints the active URLs, and stops both servers cleanly on `Ctrl+C`.
+This checks your local environment, starts both the platform server (`http://127.0.0.1:8000`) and the web interface (`http://127.0.0.1:5173`), and stops both cleanly when you press `Ctrl+C`.
 
-### Option B — Separate Terminals
+### Option B — Start Manually in Separate Terminals
 
-**Terminal 1 (Backend):**
+**Terminal 1 (Platform Server):**
 ```bash
 cd backend
 .venv/bin/python manage.py runserver 127.0.0.1:8000
 ```
 
-**Terminal 2 (Frontend):**
+**Terminal 2 (Web Interface):**
 ```bash
 cd frontend
 npm run dev -- --host 127.0.0.1
 ```
 
-*(Optional)* **Terminal 3 (Notification Worker pass in async mode):**
+---
+
+## Local Access Links
+
+- **WKBN Web App & Landing Page:** `http://127.0.0.1:5173` *(or `http://127.0.0.1:5174` if port `5173` is already busy)*
+- **Customer Queue Join Page:** `http://127.0.0.1:5173/q/<queue-handle>`
+- **Customer Ticket Tracking Page:** `http://127.0.0.1:5173/track/<tracking-code>`
+- **Reception Display Board:** `http://127.0.0.1:5173/display/<business-handle>`
+- **Platform Health Check:** `http://127.0.0.1:8000/api/health/`
+
+---
+
+## Local Backups & Verification
+
+**Create a local backup** (backs up your local database and uploaded business logos):
 ```bash
-cd backend
-.venv/bin/python manage.py process_notifications --once
+./backend/scripts/backup_sqlite.sh ./backend/backups
 ```
 
----
-
-## 12. Local URLs
-
-- **Frontend Application:** `http://127.0.0.1:5173` *(or `http://127.0.0.1:5174` if port `5173` is already in use on your Mac)*
-- **Backend API Root:** `http://127.0.0.1:8000`
-- **API Health Check:** `http://127.0.0.1:8000/api/health/`
-- **Django Admin:** `http://127.0.0.1:8000/admin/`
-
----
-
-## 13. Testing Commands
-
-**Backend checks & full test suite:**
+**Run platform server checks and tests:**
 ```bash
 cd backend
 .venv/bin/python manage.py check
-.venv/bin/python manage.py makemigrations --check --dry-run
 .venv/bin/python manage.py test
 ```
 
-**Frontend lint & production bundle verification:**
+**Run web interface checks and production bundle verification:**
 ```bash
 cd frontend
 npm run lint
@@ -196,10 +172,8 @@ npm run build
 
 ---
 
-## 14. Common Troubleshooting
+## Troubleshooting
 
-- **Port `5173` already in use:** Vite automatically falls back to `http://127.0.0.1:5174`. Both `5173` and `5174` are pre-allowed in `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`. To free `5173`, check what owns it with `lsof -i :5173`.
-- **Frontend shows `API Offline`:** Ensure the Django server is running at `http://127.0.0.1:8000` (`curl http://127.0.0.1:8000/api/health/`) and check `frontend/.env` has `VITE_API_BASE_URL=http://127.0.0.1:8000`.
-- **CORS error in browser console:** Verify `backend/.env` (`CORS_ALLOWED_ORIGINS`) includes the exact `http://127.0.0.1:<port>` origin shown by Vite.
-- **Notifications stay `NOT_CONFIGURED`:** Expected in local development when `WKBN_EMAIL_HOST` and `WKBN_SMS_PROVIDER` credentials are empty. In-app notifications, customer consent preferences, and delivery history logs remain active.
-- **`SQLite` table locked during heavy parallel writes:** SQLite serializes writes in development; retry the operation cleanly. Keep local development sessions single-user/normal interactive speed.
+- **Web interface shows "System Offline":** Make sure the platform server is running (`./start-local.sh` or `runserver` on `127.0.0.1:8000`) and `frontend/.env` has `VITE_API_BASE_URL=http://127.0.0.1:8000`.
+- **Port `5173` is already in use:** The web server automatically switches to `http://127.0.0.1:5174`, which is already allowed in the local configuration.
+- **Email or SMS notifications are not sent externally:** By default in local mode, no external Email or SMS service is connected. In-app alerts, customer preferences, and notification logs continue to work locally.
